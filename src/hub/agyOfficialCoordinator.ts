@@ -25,6 +25,25 @@ import {
   validateAndCompileEscalationBrief,
   type EscalationBriefV1,
 } from './agyOfficialBrief';
+import {
+  sharedAgyAccountParityGuard,
+  type AccountParityResult,
+  type AccountParitySnapshot,
+  type AgyAccountParityGuard,
+} from './agyAccountParityGuard';
+import {
+  checkAgyLoginStatus,
+  killAllActiveAgyProcesses,
+  runAgyNative,
+  stopAgyBackgroundServer,
+  type AgyNativeRunResult,
+} from './drivers/agyNativeDriver';
+import {
+  DEFAULT_AGY_CLI_STARTUP_TIMEOUT_MS,
+  sharedAgyCliLifecycle,
+  type AgyCliLifecycleManager,
+  type AgyCliLifecycleSnapshot,
+} from './agyCliLifecycle';
 
 export type AgyOfficialTrigger = 'loop_deadlock' | 'user_verbal_auth';
 
@@ -99,6 +118,29 @@ export interface RequestAdvisoryResult {
   offendingFields?: string[];
 }
 
+export interface ExecuteAdvisoryViaCliInput {
+  ticketId: string;
+  cwd: string;
+  binPath?: string;
+  timeoutMs?: number;
+  startupTimeoutMs?: number;
+  runner?: typeof runAgyNative;
+}
+
+export interface ExecuteAdvisoryViaCliResult {
+  ok: boolean;
+  code?: string;
+  error?: string;
+  ticketId: string;
+  model?: string;
+  finalText?: string;
+  tokenUsage?: AgyNativeRunResult['tokenUsage'];
+  durationMs?: number;
+  startupWaitedMs?: number;
+  startupAttempts?: number;
+  failureKind?: string;
+}
+
 export interface AgyOfficialStatusSnapshot {
   providerId: 'agy_official';
   label: 'Agy Official';
@@ -113,10 +155,13 @@ export interface AgyOfficialStatusSnapshot {
   };
   catalog: AgyOfficialCatalogSnapshot | null;
   resolvedPreviewModel?: string;
+  accountParity: AccountParitySnapshot;
+  cliLifecycle: AgyCliLifecycleSnapshot;
   audit: AgyOfficialAuditEntry[];
 }
 
-const DEFAULT_TICKET_TTL_MS = 180_000;
+const DEFAULT_TICKET_TTL_MS = 360_000;
+const DEFAULT_CLI_EXEC_TIMEOUT_MS = 240_000;
 const DEFAULT_GRANT_TTL_MS = 5 * 60_000;
 const MAX_AUDIT_ENTRIES = 30;
 
@@ -134,16 +179,22 @@ export class AgyOfficialCoordinator {
 
   private readonly catalog: AgyOfficialCatalog;
   private readonly deadlock: LoopDeadlockDetector;
+  private readonly parityGuard: AgyAccountParityGuard;
+  private readonly cliLifecycle: AgyCliLifecycleManager;
   private readonly now: () => number;
 
   constructor(options: {
     catalog?: AgyOfficialCatalog;
     deadlock?: LoopDeadlockDetector;
+    parityGuard?: AgyAccountParityGuard;
+    cliLifecycle?: AgyCliLifecycleManager;
     now?: () => number;
     initialSettings?: Partial<AgyOfficialSettings>;
   } = {}) {
     this.catalog = options.catalog ?? sharedAgyOfficialCatalog;
     this.deadlock = options.deadlock ?? sharedLoopDeadlockDetector;
+    this.parityGuard = options.parityGuard ?? sharedAgyAccountParityGuard;
+    this.cliLifecycle = options.cliLifecycle ?? sharedAgyCliLifecycle;
     this.now = options.now ?? Date.now;
     this.dayKey = this.currentDayKey();
     this.settings = {
@@ -156,6 +207,37 @@ export class AgyOfficialCoordinator {
       cooldownMinutes: 15,
       ...options.initialSettings,
     };
+    this.parityGuard.onAccountSwitch((ev) => {
+      const t = this.now();
+      if (this.activeTicket) {
+        this.pushAudit({
+          ticketId: this.activeTicket.ticketId,
+          sessionId: this.activeTicket.sessionId,
+          trigger: this.activeTicket.trigger,
+          model: this.activeTicket.resolvedModel,
+          status: 'revoked',
+          estimatedInputTokens: this.activeTicket.estimatedInputTokens,
+          error: ev.reason,
+          timestamp: t,
+        });
+        this.activeTicket = null;
+      }
+      if (this.activeGrant) {
+        this.activeGrant.consumed = true;
+        this.activeGrant = null;
+      }
+      const resettable = this.catalog as unknown as {
+        resetForTests?: () => void;
+        clearCache?: () => void;
+        reset?: () => void;
+        clear?: () => void;
+      };
+      if (typeof resettable.resetForTests === 'function') resettable.resetForTests();
+      else if (typeof resettable.clearCache === 'function') resettable.clearCache();
+      else if (typeof resettable.reset === 'function') resettable.reset();
+      else if (typeof resettable.clear === 'function') resettable.clear();
+      this.cliLifecycle.forceStop(this.now);
+    });
   }
 
   private currentDayKey(): string {
@@ -505,6 +587,99 @@ export class AgyOfficialCoordinator {
     return { ok: true, code: 'SETTLED' };
   }
 
+  async checkAccountParity(options?: { binPath?: string }): Promise<AccountParityResult> {
+    return this.parityGuard.verifyBeforeCliCall({
+      binPath: options?.binPath,
+      checkCliStatus: () => checkAgyLoginStatus(options?.binPath),
+    });
+  }
+
+  async stopCliProcesses(options?: { binPath?: string }): Promise<{
+    killedProcesses: number;
+    stoppedServer: boolean;
+    cliLifecycle: AgyCliLifecycleSnapshot;
+  }> {
+    const killedProcesses = killAllActiveAgyProcesses();
+    const stoppedServer = await stopAgyBackgroundServer(options?.binPath);
+    this.cliLifecycle.forceStop(this.now);
+    return {
+      killedProcesses,
+      stoppedServer,
+      cliLifecycle: this.cliLifecycle.getSnapshot(),
+    };
+  }
+
+  async executeAdvisoryViaCli(
+    input: ExecuteAdvisoryViaCliInput,
+  ): Promise<ExecuteAdvisoryViaCliResult> {
+    const ticket = this.verifyTicket(input.ticketId);
+    if (!ticket) {
+      return {
+        ok: false,
+        code: 'AGY_TICKET_INVALID',
+        error: 'No matching active advisory ticket.',
+        ticketId: input.ticketId,
+      };
+    }
+
+    const startupTimeoutMs =
+      typeof input.startupTimeoutMs === 'number' && Number.isFinite(input.startupTimeoutMs)
+        ? Math.max(0, input.startupTimeoutMs)
+        : DEFAULT_AGY_CLI_STARTUP_TIMEOUT_MS;
+    const execTimeoutMs =
+      typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs)
+        ? Math.max(1_000, input.timeoutMs)
+        : DEFAULT_CLI_EXEC_TIMEOUT_MS;
+
+    // Extend ticket TTL so cold-start wakeup + account sync + model thinking never expire the ticket mid-flight.
+    if (this.activeTicket && this.activeTicket.ticketId === ticket.ticketId) {
+      const extendedExpiry = this.now() + startupTimeoutMs + execTimeoutMs + 30_000;
+      if (extendedExpiry > this.activeTicket.expiresAt) {
+        this.activeTicket.expiresAt = extendedExpiry;
+      }
+    }
+
+    const runner = input.runner ?? runAgyNative;
+    const res = await runner({
+      prompt: ticket.compiledPrompt,
+      cwd: input.cwd,
+      modelSlug: ticket.resolvedModel,
+      mode: 'plan',
+      noServer: true,
+      binPath: input.binPath,
+      startupTimeoutMs,
+      timeoutMs: execTimeoutMs,
+    });
+
+    const failureText = res.ok ? undefined : res.failureKind || res.stderr || 'CLI_EXECUTION_FAILED';
+    this.settleTicket(ticket.ticketId, {
+      status: res.ok ? 'completed' : 'failed',
+      ...(typeof res.tokenUsage?.inputTokens === 'number'
+        ? { actualInputTokens: res.tokenUsage.inputTokens }
+        : {}),
+      ...(typeof res.tokenUsage?.outputTokens === 'number'
+        ? { actualOutputTokens: res.tokenUsage.outputTokens }
+        : {}),
+      rateLimitedOrForbidden:
+        res.rateLimited || res.failureKind === 'rate_limited' || res.failureKind === 'auth_error',
+      ...(failureText ? { error: failureText } : {}),
+    });
+
+    return {
+      ok: res.ok,
+      code: res.ok ? 'OK' : res.failureKind || 'AGY_CLI_FAILED',
+      ticketId: ticket.ticketId,
+      model: res.modelSlug ?? ticket.resolvedModel,
+      finalText: res.finalText,
+      tokenUsage: res.tokenUsage,
+      durationMs: res.durationMs,
+      ...(typeof res.startupWaitedMs === 'number' ? { startupWaitedMs: res.startupWaitedMs } : {}),
+      ...(typeof res.startupAttempts === 'number' ? { startupAttempts: res.startupAttempts } : {}),
+      ...(res.failureKind ? { failureKind: res.failureKind } : {}),
+      ...(res.ok ? {} : { error: res.stderr }),
+    };
+  }
+
   getStatusSnapshot(): AgyOfficialStatusSnapshot {
     this.rolloverDayIfNeeded();
     this.pruneExpired();
@@ -530,6 +705,8 @@ export class AgyOfficialCoordinator {
       },
       catalog: snap,
       ...(preview ? { resolvedPreviewModel: preview } : {}),
+      accountParity: this.parityGuard.getSnapshot(),
+      cliLifecycle: this.cliLifecycle.getSnapshot(),
       audit: [...this.audit],
     };
   }

@@ -253,6 +253,7 @@ export declare function renderSwarmModal(deps: ProviderCardDeps): string;
  * input, so the view-model/render logic stays in `resilienceBadge.ts`.
  */
 export declare function renderOverviewResilienceBadge(deps: ProviderCardDeps): string;
+export declare function renderOverviewAuthAlertBanner(deps: ProviderCardDeps): string;
 export declare function renderOverviewPanel(deps: ProviderCardDeps): string;
 /** REQ-052 — pure renderer for the guided free-provider one-click auth modal. */
 export declare function renderFreeAuthModal(deps: ProviderCardDeps): string;

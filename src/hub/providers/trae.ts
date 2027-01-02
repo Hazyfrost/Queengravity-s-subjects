@@ -518,7 +518,8 @@ function resolveTraeCredentialState(
   }
   const expiresAt = credential.expiresAt;
   const hasExpiry = typeof expiresAt === 'number' && Number.isFinite(expiresAt);
-  if (hasExpiry && (expiresAt as number) <= nowMs) {
+  const hasRefreshToken = Boolean(source.record.refreshToken);
+  if (hasExpiry && (expiresAt as number) <= nowMs && !hasRefreshToken) {
     return {
       credential,
       status: { loggedIn: false, status: 'expired', expiresAt: expiresAt as number },
@@ -540,16 +541,43 @@ export function createTraeCredentialAdapter(
 ): CredentialAdapter {
   const providerId = traeProviderId(region);
   // A non-empty profileId is always sandboxed: never fall back to host storage.json.
+  // Scan all isolated candidate files and pick the best-ranked valid credential
+  // (valid_access > valid_refresh > unverified > expired) so legacy files never shadow fresh logins.
   const scopedOpts = (profileId?: string): TraeCredentialAdapterOptions | null => {
     if (!profileId) return opts;
     if (!path.isAbsolute(profileId)) return null;
-    // Treat the absolute path as a private profile dir; fail closed when its
-    // storage.json is absent/unreadable (the reader already skips such files).
+    const candidates = [
+      path.join(profileId, 'globalStorage', 'storage.json'),
+      path.join(profileId, 'User', 'globalStorage', 'storage.json'),
+      path.join(profileId, 'auth.json'),
+      path.join(profileId, 'storage.json'),
+    ];
+    let bestPath = candidates[0];
+    let bestRank = -1;
+    for (const candidatePath of candidates) {
+      if (!fs.existsSync(candidatePath)) continue;
+      const probe = resolveTraeCredentialState(region, {
+        ...opts,
+        storagePaths: { ...(opts.storagePaths ?? {}), [region]: candidatePath },
+      });
+      const rank =
+        probe.status.status === 'logged_in'
+          ? 3
+          : probe.status.status === 'unverified'
+            ? 2
+            : probe.status.status === 'expired'
+              ? 1
+              : 0;
+      if (rank > bestRank) {
+        bestRank = rank;
+        bestPath = candidatePath;
+      }
+    }
     return {
       ...opts,
       storagePaths: {
         ...(opts.storagePaths ?? {}),
-        [region]: path.join(profileId, 'storage.json'),
+        [region]: bestPath,
       },
     };
   };

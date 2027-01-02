@@ -65,6 +65,7 @@ class TaskManager {
                     ...(options.now ? { now: options.now } : {}),
                     ...(options.maxConcurrentTasks !== undefined ? { maxConcurrent: options.maxConcurrentTasks } : {}),
                     ...(options.maxConcurrentPerSession !== undefined ? { maxPerSession: options.maxConcurrentPerSession } : {}),
+                    ...(options.dynamicMaxConcurrent ? { dynamicMaxConcurrent: options.dynamicMaxConcurrent } : {}),
                 });
         this.providerAccounts = options.providerAccounts;
         this.resolveDeps = options.resolveDeps ?? {};

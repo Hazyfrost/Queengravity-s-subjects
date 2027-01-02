@@ -29,9 +29,16 @@ export function projectProviderCheckins(
   for (const rec of scheduler.getRecords()) {
     const driver = registry?.getDriver(rec.providerId) ?? null;
     const adapter = registry?.getCredentialAdapter(rec.providerId) ?? null;
+    const accountId = rec.accountKey?.split(':')[2] || 'default';
+    const profileId =
+      typeof (scheduler as unknown as { profileIdForAccount?: (pid: typeof rec.providerId, aid?: string) => string | undefined })
+        .profileIdForAccount === 'function'
+        ? (scheduler as unknown as { profileIdForAccount: (pid: typeof rec.providerId, aid?: string) => string | undefined })
+            .profileIdForAccount(rec.providerId, accountId)
+        : undefined;
     let mtime: number | null = null;
     try {
-      const rawMtime = adapter?.getCredentialMtimeMs();
+      const rawMtime = adapter?.getCredentialMtimeMs(profileId);
       mtime = typeof rawMtime === 'number' && Number.isFinite(rawMtime) ? rawMtime : null;
     } catch {
       mtime = null;
@@ -41,7 +48,7 @@ export function projectProviderCheckins(
     let credentialStatus: CredentialStatus | null = null;
     try {
       if (typeof adapter?.getCredentialStatus === 'function') {
-        const candidate = adapter.getCredentialStatus();
+        const candidate = adapter.getCredentialStatus(profileId);
         if (candidate && typeof candidate.status === 'string') {
           credentialStatus = candidate;
           statusKnown = true;
@@ -66,11 +73,10 @@ export function projectProviderCheckins(
       // Explicit expired/invalid file state is never overridden by scheduler records.
       loggedIn = false;
     } else if (rec.status === 'auth_required') {
-      const credentialUnchanged =
-        !mtimePresent || (rec.authMtimeMs !== null && rec.authMtimeMs === mtime);
-      if (credentialUnchanged) {
-        loggedIn = false;
-        loginStatus = credentialPresent ? 'expired' : 'missing';
+      // Decouple HTTP check-in 401/403 from CLI task routing: never overwrite a
+      // locally verified `logged_in` credential into `expired`.
+      if (!loggedIn && !credentialPresent) {
+        loginStatus = 'missing';
       }
     } else if (rec.status === 'signed' || rec.status === 'already_signed') {
       if (credentialPresent) {

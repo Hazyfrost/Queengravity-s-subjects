@@ -1331,15 +1331,19 @@ async function authProbe(options, sourceId, opts) {
     const result = await authRunProbe(options, profileDir, edition, opts);
     const nowIso = new Date(authNowMs(options)).toISOString();
     const localAuthStamp = (0, workbuddyProfiles_1.getWorkbuddyLocalAuthStamp)(profileDir);
+    const existingAfter = authGetForSource(options, canonical);
     if (result.ok && result.outcome === 'connected_verified') {
-        const protectedExisting = existingBefore &&
-            (existingBefore.state === 'auth_expired' || existingBefore.state === 'account_restricted')
-            ? existingBefore
-            : undefined;
-        const stampChanged = protectedExisting?.localAuthStamp !== undefined &&
-            localAuthStamp !== undefined &&
-            protectedExisting.localAuthStamp !== localAuthStamp;
-        if (protectedExisting && !stampChanged) {
+        // Only keep `account_restricted` sticky when local auth hasn't changed;
+        // a fresh live ACP `connected_verified` probe unconditionally heals `auth_expired`
+        // unless a new auth failure occurred concurrently during the probe.
+        const failedDuringProbe = existingAfter?.state === 'auth_expired' &&
+            existingAfter.lastAuthError !== existingBefore?.lastAuthError;
+        const restrictedSticky = existingBefore?.state === 'account_restricted' &&
+            !(existingBefore.localAuthStamp !== undefined &&
+                localAuthStamp !== undefined &&
+                existingBefore.localAuthStamp !== localAuthStamp);
+        if (restrictedSticky || failedDuringProbe) {
+            const protectedExisting = failedDuringProbe ? existingAfter : existingBefore;
             const blocked = {
                 ...result,
                 ok: false,

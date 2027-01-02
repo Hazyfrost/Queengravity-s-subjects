@@ -188,13 +188,13 @@ describe('R46 native agy driver', () => {
     expect(parsed.sessionId).toBe('s1');
     expect(parsed.tokenUsage.totalTokens).toBe(7);
 
-    const ok = await runAgyNative({ prompt: 'do it', cwd: dir, binPath: script, env: { FAKE_AGY_TEXT: 'finished' } });
+    const ok = await runAgyNative({ prompt: 'do it', cwd: dir, binPath: script, env: { FAKE_AGY_TEXT: 'finished', AGY_SKIP_PARITY_CHECK: '1' } });
     expect(ok.ok).toBe(true);
     expect(ok.exitCode).toBe(0);
     expect(ok.finalText).toBe('finished');
     expect(ok.billingDomain).toBe('antigravity_native');
 
-    const quota = await runAgyNative({ prompt: 'do it', cwd: dir, binPath: script, env: { FAKE_AGY_EXIT: '3' } });
+    const quota = await runAgyNative({ prompt: 'do it', cwd: dir, binPath: script, env: { FAKE_AGY_EXIT: '3', AGY_SKIP_PARITY_CHECK: '1' } });
     expect(quota.ok).toBe(false);
     expect(quota.quotaExhausted).toBe(true);
     expect(quota.failureKind).toBe('quota_exhausted');
@@ -377,6 +377,7 @@ describe('R46 harness routes and executor', () => {
       SUBJECT_HARNESS_NATIVE_ESCALATION_ENABLED: 'true',
       SUBJECT_HARNESS_AGY_BIN_PATH: script,
       SUBJECT_HARNESS_RECEIPT_SECRET: 's3cr3t',
+      AGY_SKIP_PARITY_CHECK: '1',
     };
     const denied = await callHub(dir, 'POST', '/owl', {}, env);
     expect(denied.handled).toBe(false);

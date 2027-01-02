@@ -100,6 +100,7 @@ export declare class RouterMemoryMiddleware {
         providers: ProviderConfig[];
         disabledProviders?: string[];
         modeLabel?: string;
+        authAlerts?: string[];
     }): RoutingCardPayload | null;
     getSnapshot(input?: {
         providers?: ProviderConfig[];

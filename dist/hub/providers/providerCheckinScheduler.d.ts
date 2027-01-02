@@ -54,7 +54,8 @@ export declare class ProviderCheckinScheduler {
     private activeTarget;
     /** Resolve a provider id / alias / explicit `family:region:accountId` into a scheduled account. */
     private resolveTarget;
-    /** Non-default accounts are pinned to their private profile directory; default keeps host behaviour. */
+    /** Resolve the authoritative profile directory for any account (including isolated `default`). */
+    profileIdForAccount(providerId: ProviderId, accountId?: string): string | undefined;
     private profileIdFor;
     private due;
     private run;

@@ -24,7 +24,7 @@ import { evaluateQuotaPreflight } from '../quota/preflight';
 
 export type ReadinessAlertSeverity = 'critical' | 'warn' | 'info';
 
-export type ReadinessAlertCategory = 'quota' | 'circuit' | 'latency' | 'rate_limit' | 'expiring_free';
+export type ReadinessAlertCategory = 'auth' | 'quota' | 'circuit' | 'latency' | 'rate_limit' | 'expiring_free';
 
 export interface ReadinessAlert {
   /** Stable, sanitized identifier — safe as a HUD/React list key. */
@@ -67,6 +67,16 @@ export interface ReadinessAlertsInput {
   circuitBreaker?: NodeCircuitBreakerSnapshot | null;
   providerTelemetry?: Record<string, ProviderTelemetryStats> | null;
   limiter?: AdaptiveRateLimiter | null;
+  /** Optional CLI check-in / credential snapshots for proactive logout alerting. */
+  providerCheckins?: Record<
+    string,
+    { providerId: string; accountKey?: string; loggedIn?: boolean; loginStatus?: string }
+  > | null;
+  /** Optional WorkBuddy source auth states for proactive logout alerting. */
+  workbuddySources?: Record<
+    string,
+    { enabled?: boolean; auth?: { state?: string; lastAuthError?: string } }
+  > | null;
   /** Injectable clock (ms epoch). Defaults to Date.now(). */
   now?: number;
 }
@@ -89,11 +99,12 @@ export const READINESS_SEVERITY_RANK: Record<ReadinessAlertSeverity, number> = {
 };
 
 const CATEGORY_RANK: Record<ReadinessAlertCategory, number> = {
-  quota: 0,
-  circuit: 1,
-  rate_limit: 2,
-  latency: 3,
-  expiring_free: 4,
+  auth: 0,
+  quota: 1,
+  circuit: 2,
+  rate_limit: 3,
+  latency: 4,
+  expiring_free: 5,
 };
 
 function clamp01(value: number): number {
@@ -486,6 +497,47 @@ export function evaluateReadinessAlerts(input: ReadinessAlertsInput = {}): Readi
           'ms).',
         suggestedAction: 'Prefer a faster node for latency-sensitive tasks.',
       });
+    }
+  }
+
+  // 6. Proactive CLI logout / expired-credential alerts (zero false positives:
+  //    skip disabled providers, DPAPI `unverified` warmup, and transient states).
+  if (input.providerCheckins && typeof input.providerCheckins === 'object') {
+    for (const [rawKey, rec] of Object.entries(input.providerCheckins)) {
+      if (!rec || typeof rec !== 'object') continue;
+      const providerId = sanitizeLabel(rec.providerId || rawKey);
+      if (!providerId || disabledIds.has(normalizeId(providerId))) continue;
+      const status = String(rec.loginStatus ?? '').trim().toLowerCase();
+      if (rec.loggedIn !== true && (status === 'expired' || status === 'invalid')) {
+        push({
+          id: 'auth:' + providerId + ':' + status,
+          severity: 'critical',
+          category: 'auth',
+          providerId,
+          title: 'CLI login expired',
+          detail: providerId + ' CLI credentials are ' + status + ' and require re-login.',
+          suggestedAction: 'Re-login ' + providerId + ' in Subject Harness HUD.',
+        });
+      }
+    }
+  }
+  if (input.workbuddySources && typeof input.workbuddySources === 'object') {
+    for (const [rawSourceId, src] of Object.entries(input.workbuddySources)) {
+      if (!src || typeof src !== 'object' || src.enabled === false) continue;
+      const providerId = sanitizeLabel(rawSourceId);
+      if (!providerId || disabledIds.has(normalizeId(providerId))) continue;
+      const authState = String(src.auth?.state ?? '').trim().toLowerCase();
+      if (authState === 'auth_expired' || authState === 'account_restricted') {
+        push({
+          id: 'auth:' + providerId + ':' + authState,
+          severity: 'critical',
+          category: 'auth',
+          providerId,
+          title: authState === 'account_restricted' ? 'CLI account restricted' : 'CLI login expired',
+          detail: providerId + ' reported ' + authState + ' and requires attention.',
+          suggestedAction: 'Re-login ' + providerId + ' in Subject Harness HUD.',
+        });
+      }
     }
   }
 

@@ -29,6 +29,8 @@ export interface RenderRoutingCardInput {
   disabledProviders?: string[];
   modeLabel?: string;
   openCircuits?: CapabilityCircuitState[];
+  /** Enabled CLI providers requiring re-login (deterministic, zero timestamps, prompt-cache safe). */
+  authAlerts?: string[];
   maxEntries?: number;
   maxTokens?: number;
   nowMs?: number;
@@ -145,8 +147,21 @@ export function renderRoutingCard(input: RenderRoutingCardInput): RoutingCardPay
   };
 
   // Enforce strict token budget <= maxTokens (hard cap 200)
+  // Reserve deterministic, zero-timestamp `!AUTH:` line before truncation (prompt-cache safe).
   const keptEntries: typeof selected = [];
   const lines: string[] = [header];
+  const cleanAuthAlerts = Array.from(
+    new Set(
+      (input.authAlerts ?? [])
+        .map((item) => String(item ?? '').trim())
+        .filter((item) => item.length > 0 && !disabledSet.has(item.split('(')[0].trim())),
+    ),
+  )
+    .sort((a, b) => a.localeCompare(b))
+    .slice(0, 3);
+  if (cleanAuthAlerts.length > 0) {
+    lines.push(`!AUTH: ${cleanAuthAlerts.join(', ')} 需重登`);
+  }
   for (const entry of selected) {
     const nextLine = formatLine(entry);
     const trialText = [...lines, nextLine, footer].join('\n');

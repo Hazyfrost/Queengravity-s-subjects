@@ -267,9 +267,18 @@ export function configureHubMcp(options = {}) {
       const plugin = syncPlugin('restore', config, options.skipPlugin, summary.dataDir);
       return plugin === undefined ? result : { ...result, plugin };
     }
+function samePathOrRealpath(a, b) {
+  if (a === b) return true;
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return false; }
+}
+function sameRuntimeArgs(left, right) {
+  if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+  return left.every((val, idx) => (idx === 0 || idx === 2 ? samePathOrRealpath(val, right[idx]) : val === right[idx]));
+}
     const server = serverConfig(dataDir);
     if (state && state.status !== 'restored') {
-      const sameRuntime = state.server.command === server.command && isDeepStrictEqual(state.server.args, server.args);
+      const sameRuntime = samePathOrRealpath(state.server.command, server.command) && sameRuntimeArgs(state.server.args, server.args);
       if (!sameRuntime) fail('CONFIG_CONFLICT', 'Restore the installed MCP server before changing its data directory or runtime path.');
       if (matches()) {
         if (!isDeepStrictEqual(state.server, server)) {

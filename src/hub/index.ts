@@ -97,6 +97,7 @@ import { createWorkbuddyAuthService, type WorkbuddyAuthService } from './workbud
 import { WorkbuddyCheckinScheduler } from './workbuddyCheckinScheduler';
 import type { CheckinFetch } from './workbuddyCheckin';
 import { ProviderCheckinScheduler } from './providers/providerCheckinScheduler';
+import { CliAuthKeepaliveService } from './providers/cliAuthKeepalive';
 import { ProviderAccountStore } from './providers/accounts';
 import { buildProviderCheckinSnapshot } from './providers/providerCheckinSnapshot';
 import {
@@ -1352,6 +1353,44 @@ export async function createHubRuntime(options: HubRuntimeOptions): Promise<HubR
       }
     },
   });
+  const cliAuthKeepalive = new CliAuthKeepaliveService({
+    hubDir,
+    registry: providerRegistry,
+    providerIds: SCHEDULED_PROVIDER_IDS,
+    isProviderDisabled: (pid) => {
+      const disabled = store.getState().disabledProviders ?? [];
+      return disabled.some((d) => d.trim().toLowerCase() === pid.trim().toLowerCase());
+    },
+    getWorkbuddySources: () => {
+      try {
+        const snap = store.getPublicSnapshot();
+        return (snap.workbuddySources ?? {}) as Record<
+          string,
+          { enabled?: boolean; auth?: { state?: string; lastAuthError?: string } }
+        >;
+      } catch {
+        return {};
+      }
+    },
+    onAuthAlert: () => {
+      try {
+        const cfg = store.getConfigs();
+        const st = store.getState();
+        const labels = cliAuthKeepalive
+          .getActiveAuthAlerts()
+          .map((a) => (a.accountId && a.accountId !== 'default' ? `${a.providerId}(${a.accountId})` : a.providerId));
+        routerMemory.refreshRoutingCardCache({
+          providers: cfg.providers.providers,
+          disabledProviders: st.disabledProviders,
+          modeLabel: st.architecture?.mode ?? 'orchestrator',
+          authAlerts: labels,
+        });
+        emitImmediateState();
+      } catch {
+        /* best-effort routing card & HUD auth alert refresh */
+      }
+    },
+  });
   store.setCliLoginChecker((providerId) => {
     try {
       const checkins = buildProviderCheckinSnapshot({
@@ -1597,6 +1636,68 @@ export async function createHubRuntime(options: HubRuntimeOptions): Promise<HubR
     traeWorker,
     cdpBrowser,
     authBrowser,
+    dynamicMaxConcurrent: () => {
+      try {
+        const nowMs = Date.now();
+        const cfg = store.getConfigs();
+        const st = store.getState();
+        const disabled = new Set((st.disabledProviders ?? []).map((id) => id.trim().toLowerCase()));
+        const runningByProvider = new Map<string, number>();
+        for (const t of st.tasks ?? []) {
+          if (t && t.status === 'running' && t.provider) {
+            const pid = String(t.provider).trim().toLowerCase();
+            runningByProvider.set(pid, (runningByProvider.get(pid) ?? 0) + 1);
+          }
+        }
+        let globalCap = 0;
+        let globalFree = 0;
+        let routableProviders = 0;
+        for (const p of cfg.providers.providers ?? []) {
+          const pid = String(p.id ?? '').trim().toLowerCase();
+          if (!pid || p.enabled === false || disabled.has(pid)) continue;
+          if (pid === 'agy_official' || pid === 'deepseek' || pid.startsWith('deepseek-') || pid.startsWith('deepseek_')) continue;
+          const provCooldown = st.cooldowns?.[p.id] ?? st.cooldowns?.[`${p.id}:*`] ?? st.cooldowns?.[`prov:${p.id}`];
+          if (provCooldown?.until && Date.parse(provCooldown.until) > nowMs) continue;
+          const isLocal = p.category === 'local' || pid.includes('ollama') || pid.includes('localai');
+          const drv = String(p.driver ?? '').trim().toLowerCase();
+          const isCli =
+            drv === 'workbuddy_cli' ||
+            drv === 'qoder_cli' ||
+            drv === 'trae_cli' ||
+            drv === 'cli' ||
+            pid.startsWith('workbuddy') ||
+            pid.startsWith('qoder') ||
+            pid.startsWith('trae');
+          let baseCap = isLocal ? 1 : isCli ? 1 : 4;
+          if (isCli && providerAccountStore) {
+            try {
+              const accts = providerAccountStore.listAccounts(
+                p.id as Parameters<typeof providerAccountStore.listAccounts>[0],
+              );
+              if (accts.length > 0) baseCap = accts.length;
+            } catch {
+              /* fallback to 1 */
+            }
+          }
+          const learned = store.getLearnedMaxConcurrency?.(p.id);
+          const effectiveCap =
+            typeof learned === 'number' && Number.isFinite(learned)
+              ? Math.max(1, Math.min(baseCap, learned))
+              : baseCap;
+          const inFlight = runningByProvider.get(pid) ?? 0;
+          routableProviders += 1;
+          globalCap += effectiveCap;
+          globalFree += Math.max(0, effectiveCap - inFlight);
+        }
+        return {
+          globalCap: Math.min(64, globalCap),
+          globalFree: Math.min(64, globalFree),
+          routableProviders,
+        };
+      } catch {
+        return { globalCap: 4 };
+      }
+    },
     ...(options.onDeepseekUsage ? { onDeepseekUsage: options.onDeepseekUsage } : {}),
     onLocalModelActivity: (activity) => {
       try {
@@ -1862,6 +1963,7 @@ export async function createHubRuntime(options: HubRuntimeOptions): Promise<HubR
       workbuddyAuth,
       checkinScheduler,
       providerCheckinScheduler,
+      cliAuthKeepalive,
       providerAccounts: providerAccountStore,
       freeProviderAuth,
       broadcastState: () => emitImmediateState(),
@@ -2317,6 +2419,7 @@ export async function createHubRuntime(options: HubRuntimeOptions): Promise<HubR
         discoveredModels: agySnap.catalog?.models ?? [],
         resolvedModelPreview: agySnap.resolvedPreviewModel,
         resolvedPreviewModel: agySnap.resolvedPreviewModel,
+        accountParity: agySnap.accountParity,
       };
       let snapshotChanged = false;
       try {
@@ -2562,6 +2665,7 @@ export async function createHubRuntime(options: HubRuntimeOptions): Promise<HubR
       localModelLifecycle.stop();
       checkinScheduler.stop();
       providerCheckinScheduler.stop();
+      cliAuthKeepalive.stop();
       if (hangingTimer) {
         clearInterval(hangingTimer);
         hangingTimer = null;
@@ -2614,6 +2718,8 @@ export async function createHubRuntime(options: HubRuntimeOptions): Promise<HubR
   }
   checkinScheduler.start();
   providerCheckinScheduler.start();
+  cliAuthKeepalive.start();
+  void cliAuthKeepalive.tick().catch(() => undefined);
   // Defer the best-effort startup refresh so it never competes with immediate manual check-ins.
   const startupSummaryTimer = setTimeout(() => {
     for (const sourceId of WORKBUDDY_SOURCE_IDS) {

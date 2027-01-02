@@ -38,6 +38,7 @@ exports.renderTraeWorkerPanel = renderTraeWorkerPanel;
 exports.renderSwarmCard = renderSwarmCard;
 exports.renderSwarmModal = renderSwarmModal;
 exports.renderOverviewResilienceBadge = renderOverviewResilienceBadge;
+exports.renderOverviewAuthAlertBanner = renderOverviewAuthAlertBanner;
 exports.renderOverviewPanel = renderOverviewPanel;
 exports.renderFreeAuthModal = renderFreeAuthModal;
 exports.renderProviderContextMenu = renderProviderContextMenu;
@@ -2336,6 +2337,23 @@ function renderOverviewResilienceBadge(deps) {
     };
     return (0, resilienceBadge_1.renderResilienceBadgeHtml)((0, resilienceBadge_1.buildResilienceBadgeViewModel)(input));
 }
+function renderOverviewAuthAlertBanner(deps) {
+    const snapshot = deps?.snapshot;
+    const allAlerts = snapshot?.resilience?.alerts ?? snapshot?.readinessAlerts ?? [];
+    const authAlerts = allAlerts.filter((a) => a && a.category === 'auth');
+    if (authAlerts.length === 0)
+        return '';
+    const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const providers = authAlerts
+        .map((a) => esc(String(a.providerId || a.title || 'CLI')))
+        .join(', ');
+    return (`<div class="agy-hub-auth-alert-banner" data-agy-hub-card="auth-alert-banner" ` +
+        `style="margin-bottom:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(239,68,68,0.55);background:rgba(239,68,68,0.12);color:#fecaca;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;">` +
+        `<span><strong>CLI 登录已失效 (${authAlerts.length}):</strong> ${providers} 需重新登录</span>` +
+        `<button type="button" data-agy-hub-action="reverify-cli-auth" ` +
+        `style="padding:3px 8px;border-radius:6px;border:1px solid rgba(248,113,113,0.6);background:rgba(239,68,68,0.22);color:#fff;cursor:pointer;font-size:11px;white-space:nowrap;">重新检测</button>` +
+        `</div>`);
+}
 function renderOverviewPanel(deps) {
     const activities = deps.snapshot?.activeSubagents || [];
     const drawer = deps.taskDrawerHtml !== undefined
@@ -2344,6 +2362,7 @@ function renderOverviewPanel(deps) {
             ? (0, taskDrawer_1.renderTaskDrawer)(deps.snapshot, deps.now)
             : '';
     return (`<div class="agy-hub-overview" data-agy-hub-card="overview">` +
+        renderOverviewAuthAlertBanner(deps) +
         renderAnomalies(activities) +
         renderOverviewResilienceBadge(deps) +
         renderArchitectureBar(deps) +

@@ -70,10 +70,11 @@ Records task type, peak context, expansion ratio, latency, tool errors, and zero
 - Pre-dispatch **75% predicted-peak check** returns `422 PRECHECK_CONTEXT_OVERFLOW_RISK` with actionable `split_task` / `compress_first` advice.
 - The PreInvocation hook injects a `<=200`-token `[Subject Harness 路由卡]` from the local cache in `<5ms`.
 
-**Multi-Account CLI Isolation & `Agy Official` Escalation**
+**Multi-Account CLI Isolation, `Agy Official` via `agy` CLI (Fixes Official Routing Downgrade Bug) & Adaptive Concurrency**
 
-- Isolated CLI profiles (`+ Login New Account` + custom naming for WorkBuddy / Qoder / Trae), imported API key lists, and unified connection tests.
-- Read-only `Agy Official` escalation is **disabled by default** and reserved for deadlock recovery.
+- **Fixes Official Routing Downgrade Bug via `agy` CLI**: Antigravity Desktop's native `invoke_subagent(Model="pro")` silently downgrades `pro` requests to `gemini-helium-tiered-xhigh` instead of Carbon High. `Agy Official` now executes read-only high-end advisory tickets directly via `agy --mode plan --no-server --model <resolvedModel>` (`AGY_SOLO=1`, tool-free) with fail-closed App/CLI account parity verification, reliably reaching `gemini-4-carbon-high` without triggering Desktop's downgrade bug. Direct code edits remain strictly forbidden; `Agy Official` stays disabled by default and unlocks only on explicit user authorization or loop deadlock.
+- **Dynamic Adaptive Concurrency & Cooldown Isolation**: Replaces hardcoded `4/2` Demiurge limits with provider-scaled overhang-safe budgets (default `4` per cloud API provider, scaled by healthy isolated CLI profiles, up to `64`), SQLite v2 AIMD recovery (`inFlight >= 2` floor, 10s burst debounce, `preProbeCap` rollback), and single-model / generic `403` cooldown isolation.
+- **CLI Auth Keepalive & Proactive Logout Alerting**: Isolated CLI profiles (`+ Login New Account` + custom naming for WorkBuddy / Qoder / Trae), `CliAuthKeepaliveService` with `credFingerprint` anti-flapping watermark & atomic-rename self-healing, plus proactive 4-surface logout alerts (unthrottled SSE `auth_alert`, HUD red banner, MCP health, and prompt-cache-safe `!AUTH:` routing card line).
 
 ### 3. New Global Rules (v0.4.5)
 
@@ -165,10 +166,11 @@ npm run patch:restore        # 从校验过的原始备份恢复
 - 派发前的 **75% 预测峰值检查**会返回 `422 PRECHECK_CONTEXT_OVERFLOW_RISK`，并给出可执行的 `split_task` / `compress_first` 建议。
 - PreInvocation Hook 从本地缓存注入 `<=200` token 的 `[Subject Harness 路由卡]`，耗时 `<5ms`。
 
-**多账号 CLI 隔离与 `Agy Official` 升级**
+**多账号 CLI 隔离、通过 `agy` CLI 修复官方路由降级 Bug 与动态自适应并发**
 
-- 隔离的 CLI 档案（`+ Login New Account` 及 WorkBuddy / Qoder / Trae 的自定义命名）、导入的 API Key 列表、统一的连接测试。
-- 只读的 `Agy Official` 升级**默认关闭**，仅用于死锁恢复。
+- **通过 `agy` CLI 解决官方路由降级 Bug**：Antigravity Desktop 原生 `invoke_subagent(Model="pro")` 存在路由降级缺陷，会将 `pro` 槽位静默降级至 `gemini-helium-tiered-xhigh` 而非 Carbon High。`Agy Official` 现通过只读官方 `agy --mode plan --no-server --model <resolvedModel>`（`AGY_SOLO=1` 无工具顾问模式 + App/CLI 账号一致性强校验）直接执行高端顾问工单，绕过 Desktop 槽位降级问题，真实命中 `gemini-4-carbon-high`（依然严格禁止直接改代码，默认禁用，仅在用户口头授权或真实死循环时解锁）。
+- **动态自适应并发与冷却隔离**：取消 Demiurge 写死的 `4/2` 并发上限，改为按可用供应商动态扩容（云端 API 默认每家 `4`、CLI 按健康隔离账号数、防悬垂空闲槽计算，全局上限 `64`），配合 SQLite v2 AIMD 恢复记忆（`inFlight >= 2` 门槛、10s 突发防抖、`preProbeCap` 回退）与单模型 / 通用 `403` 冷却隔离。
+- **CLI 登录保活与主动掉线告警**：隔离 CLI 多开档案（WorkBuddy / Qoder / Trae）、`CliAuthKeepaliveService`（`credFingerprint` 水印防刷新令牌吊销抖动 + 原子重命名自愈），以及四端主动掉线告警（无节流 SSE `auth_alert`、HUD 红色横幅、MCP 健康视图与零时间戳 `!AUTH:` 路由卡）。
 
 ### 3. 新全局规则（v0.4.5）
 

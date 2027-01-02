@@ -829,7 +829,7 @@ function buildServerHubTools(profile, snapshot, sessionId) {
   if (!existingNames.has('request_agy_official_advisory')) {
     mapped.push({
       name: 'request_agy_official_advisory',
-      description: 'Request a strictly READ-ONLY advisory ticket for Agy Official high-end model (e.g. Carbon / native pro slot). Unlocks ONLY via user_verbal_auth or loop_deadlock. High-end official models are FORBIDDEN from direct edits; always invoke invoke_subagent(TypeName="research", Model="pro") with compiledPrompt, then delegate implementation to cheap Hub workers.',
+      description: 'Request a strictly READ-ONLY advisory ticket for Agy Official high-end model (e.g. Carbon / gemini-4-carbon-high). Unlocks ONLY via user_verbal_auth or loop_deadlock. When agy CLI is installed and App/CLI account parity passes (P0 fail-closed guard), executes directly via read-only `agy -p --mode plan --no-server --model <resolvedModel>` to bypass the broken Desktop `pro` slot routing. High-end official models are FORBIDDEN from direct edits; delegate implementation to cheap Hub workers.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -837,6 +837,9 @@ function buildServerHubTools(profile, snapshot, sessionId) {
           user_authorization_quote: { type: 'string' },
           session_id: { type: 'string' },
           brief: { type: 'object' },
+          execute_via_cli: { type: 'boolean' },
+          cwd: { type: 'string' },
+          startup_timeout_ms: { type: 'integer' },
         },
         required: ['trigger', 'brief'],
       },
@@ -1012,12 +1015,17 @@ async function handleOrchestratorTool(name, args, extra, options, timeoutMs) {
     const result = await requestJson(runtime, '/_hub/orchestrator/capabilities', { signal, limit: 65536, ...capsSessionOpt });
     const agyStatus = await requestJson(runtime, '/_hub/agy-official/status', { signal, limit: 16384 }).catch(() => null);
     if (result && typeof result === 'object') {
+      const resolvedModel = typeof agyStatus?.resolvedPreviewModel === 'string' && agyStatus.resolvedPreviewModel.trim() ? agyStatus.resolvedPreviewModel.trim() : null;
+      const cliReady = Boolean(resolvedModel && !['pro', 'flash', 'flash_lite'].includes(resolvedModel.toLowerCase()));
       result.agyOfficial = {
         lowEndEnabled: Boolean(agyStatus?.settings?.enabled ?? agyStatus?.enabled),
         lowEndNativeModels: ['flash_lite', 'flash'],
         highEndAdvisor: {
           readOnly: true,
           directEditsForbidden: true,
+          executionMode: cliReady ? 'agy_cli' : 'native_fallback',
+          ...(resolvedModel ? { resolvedModel } : {}),
+          ...(agyStatus?.accountParity ? { accountParity: agyStatus.accountParity } : {}),
           nativeSubagent: { typeName: 'research', model: 'pro' },
           unlockVia: 'request_agy_official_advisory',
         },
@@ -1687,6 +1695,28 @@ export function createHubServer(
           limit: 65536,
         });
         if (result?.ok) {
+          const resolvedModel = String(result?.ticket?.resolvedModel || '').trim();
+          const isConcreteCliSlug =
+            Boolean(resolvedModel) && !['pro', 'flash', 'flash_lite'].includes(resolvedModel.toLowerCase());
+          if (args.execute_via_cli !== false && isConcreteCliSlug && result?.ticket?.ticketId) {
+            const cliResult = await requestJson(runtime, '/_hub/agy-official/advisory/run-cli', {
+              signal,
+              body: {
+                ticketId: result.ticket.ticketId,
+                cwd: typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : process.cwd(),
+                ...(typeof args.startup_timeout_ms === 'number' ? { startupTimeoutMs: args.startup_timeout_ms } : {}),
+              },
+              limit: 262144,
+            });
+            return textResult(
+              JSON.stringify({
+                ...sanitizeHubValue(cliResult, runtime.token),
+                executionMode: 'agy_cli',
+                autoSettled: true,
+              }),
+              !cliResult?.ok,
+            );
+          }
           return textResult(JSON.stringify({
             ...sanitizeHubValue(result, runtime.token),
             nativeSubagent: { typeName: 'research', model: 'pro', readOnly: true, directEditsForbidden: true },
@@ -1700,7 +1730,9 @@ export function createHubServer(
           body: {
             ticketId: args.ticket_id,
             outcome: args.outcome,
-            ...(args.summary ? { summary: args.summary } : {}),
+            status: args.outcome === 'success' ? 'completed' : 'failed',
+            rateLimitedOrForbidden: args.outcome === 'rate_limited',
+            ...(args.summary ? { summary: args.summary, ...(args.outcome !== 'success' ? { error: args.summary } : {}) } : {}),
           },
           limit: 65536,
         });

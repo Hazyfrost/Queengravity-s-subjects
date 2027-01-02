@@ -5,8 +5,20 @@
  * It must never be wrapped as a raw chat-completion proxy (ToS §6b).
  */
 import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import {
+  parseAgyLoginStatusOutput,
+  sanitizeAgyCliEnv,
+  sharedAgyAccountParityGuard,
+  type CliAccountInfo,
+  type ParityCheckOptions,
+} from '../agyAccountParityGuard';
+import {
+  DEFAULT_AGY_CLI_PROBE_TIMEOUT_MS,
+  sharedAgyCliLifecycle,
+} from '../agyCliLifecycle';
 
 export interface AgyNativeModel {
   slug: string;
@@ -20,8 +32,12 @@ export interface AgyNativeRunInput {
   modelSlug?: string;
   mode?: string;
   timeoutMs?: number;
+  startupTimeoutMs?: number;
   env?: NodeJS.ProcessEnv;
   binPath?: string;
+  noServer?: boolean;
+  skipParityCheck?: boolean;
+  parityOptions?: Omit<ParityCheckOptions, 'checkCliStatus'>;
 }
 
 export interface AgyNativeRunResult {
@@ -36,6 +52,8 @@ export interface AgyNativeRunResult {
   events: unknown[];
   tokenUsage: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
   durationMs: number;
+  startupWaitedMs?: number;
+  startupAttempts?: number;
   billingDomain: 'antigravity_native';
   quotaExhausted: boolean;
   rateLimited: boolean;
@@ -66,9 +84,21 @@ export function resolveAgyBin(env: NodeJS.ProcessEnv = process.env, explicit?: s
     env.SUBJECT_HARNESS_AGY_BIN_PATH ||
     env.SUBAGENT_HUB_AGY_BIN_PATH ||
     env.AGY_BIN_PATH ||
-    env.AGY_BIN ||
-    'agy';
-  return expandHome(String(candidate).trim() || 'agy');
+    env.AGY_BIN;
+  if (candidate && String(candidate).trim()) {
+    return expandHome(String(candidate).trim());
+  }
+  if (process.platform !== 'win32') {
+    const candidates = [
+      expandHome('~/.local/bin/agy'),
+      expandHome('~/.config/Antigravity/bin/agy'),
+      '/usr/local/bin/agy',
+    ];
+    for (const c of candidates) {
+      if (existsSync(c)) return c;
+    }
+  }
+  return 'agy';
 }
 
 export function buildAgyArgs(input: {
@@ -76,10 +106,12 @@ export function buildAgyArgs(input: {
   modelSlug?: string;
   mode?: string;
   outputFormat?: string;
+  noServer?: boolean;
 }): string[] {
   const args = ['-p', input.prompt, '--output-format', input.outputFormat ?? 'stream-json'];
   if (input.modelSlug) args.push('--model', input.modelSlug);
   if (input.mode) args.push('--mode', input.mode);
+  if (input.noServer) args.push('--no-server');
   return args;
 }
 
@@ -125,6 +157,20 @@ function killProcessTree(child: ChildProcess): void {
   }
 }
 
+const activeAgyChildren = new Set<ChildProcess>();
+
+export function getActiveAgyProcessCount(): number {
+  return activeAgyChildren.size;
+}
+
+export function killAllActiveAgyProcesses(_reason?: string): number {
+  const children = Array.from(activeAgyChildren);
+  for (const child of children) killProcessTree(child);
+  const count = children.length;
+  activeAgyChildren.clear();
+  return count;
+}
+
 interface CapturedRun {
   stdout: string;
   stderr: string;
@@ -149,7 +195,7 @@ function runCapture(
     try {
       child = spawn(invocation.command, invocation.args, {
         cwd: input.cwd,
-        env: { ...process.env, ...(input.env ?? {}) },
+        env: sanitizeAgyCliEnv({ ...process.env, ...(input.env ?? {}) }),
         windowsHide: true,
         shell: invocation.shell,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -158,9 +204,11 @@ function runCapture(
       resolve({ stdout: '', stderr: '', exitCode: null, signal: null, timedOut: false, spawnError: String((err as Error)?.message ?? err) });
       return;
     }
+    activeAgyChildren.add(child);
     const finish = (run: Omit<CapturedRun, 'stdout' | 'stderr'>) => {
       if (settled) return;
       settled = true;
+      activeAgyChildren.delete(child);
       clearTimeout(timer);
       resolve({ ...run, stdout, stderr });
     };
@@ -169,7 +217,11 @@ function runCapture(
       killProcessTree(child);
     }, Math.max(1000, input.timeoutMs));
     timer.unref?.();
+    child.on('exit', () => {
+      activeAgyChildren.delete(child);
+    });
     child.on('error', (err) => {
+      activeAgyChildren.delete(child);
       finish({ exitCode: null, signal: null, timedOut, spawnError: String((err as Error)?.message ?? err) });
     });
     child.stdout?.on('data', (chunk: Buffer) => {
@@ -179,6 +231,7 @@ function runCapture(
       if (stderr.length < MAX_CAPTURE_BYTES) stderr += chunk.toString('utf8').slice(0, MAX_CAPTURE_BYTES - stderr.length);
     });
     child.on('close', (code, signal) => {
+      activeAgyChildren.delete(child);
       finish({ exitCode: code, signal: signal ?? null, timedOut });
     });
     try {
@@ -259,20 +312,39 @@ export function parseAgyStreamJson(stdout: string): {
       continue;
     }
     events.push(obj);
-    const sid = obj.session_id ?? obj.sessionId ?? obj.thread_id ?? (obj.result as Record<string, unknown> | undefined)?.session_id;
+    const initObj = obj.init && typeof obj.init === 'object' ? (obj.init as Record<string, unknown>) : undefined;
+    const stepUpdateObj =
+      obj.step_update && typeof obj.step_update === 'object'
+        ? (obj.step_update as Record<string, unknown>)
+        : undefined;
+    const resultObj =
+      obj.result && typeof obj.result === 'object' ? (obj.result as Record<string, unknown>) : undefined;
+
+    const sid =
+      obj.session_id ??
+      obj.sessionId ??
+      obj.conversation_id ??
+      obj.thread_id ??
+      stepUpdateObj?.conversation_id ??
+      resultObj?.conversation_id ??
+      resultObj?.session_id;
     if (typeof sid === 'string' && sid.trim()) sessionId = sid.trim();
-    const model = obj.model_slug ?? obj.modelSlug ?? obj.model;
+    const model = obj.model_slug ?? obj.modelSlug ?? obj.model ?? initObj?.model ?? resultObj?.model;
     if (typeof model === 'string' && model.trim()) modelSlug = model.trim();
-    const usage = usageFrom(obj);
+    const usage = usageFrom(resultObj ?? stepUpdateObj ?? obj);
     if (usage.inputTokens !== undefined) tokenUsage.inputTokens = usage.inputTokens;
     if (usage.outputTokens !== undefined) tokenUsage.outputTokens = usage.outputTokens;
     if (usage.totalTokens !== undefined) tokenUsage.totalTokens = usage.totalTokens;
     const msg = obj.message && typeof obj.message === 'object' ? (obj.message as Record<string, unknown>) : undefined;
-    const contentText = extractTextFromContent(obj.content ?? msg?.content ?? obj.delta ?? obj.text);
+    const contentText = extractTextFromContent(
+      obj.content ?? msg?.content ?? obj.delta ?? obj.text ?? stepUpdateObj?.text_delta,
+    );
     const type = String(obj.type ?? obj.event ?? '').toLowerCase();
     const isResult = type.includes('result') || type.includes('final') || typeof obj.result === 'string';
     if (typeof obj.result === 'string' && obj.result.trim()) {
       resultText = obj.result;
+    } else if (typeof resultObj?.response === 'string' && resultObj.response.trim()) {
+      resultText = resultObj.response;
     } else if (isResult && contentText.trim()) {
       resultText = contentText;
     } else if (contentText.trim()) {
@@ -311,16 +383,115 @@ export function classifyAgyFailure(result: {
   return { quotaExhausted, rateLimited, ...(failureKind ? { failureKind } : {}) };
 }
 
+export async function checkAgyLoginStatus(
+  binPath?: string,
+  env?: NodeJS.ProcessEnv,
+  timeoutMs = DEFAULT_AGY_CLI_PROBE_TIMEOUT_MS,
+): Promise<CliAccountInfo> {
+  const resolvedBin = resolveAgyBin(env, binPath);
+  const cleanEnv = sanitizeAgyCliEnv(env);
+  const invocation = resolveAgyInvocation(resolvedBin, ['login', '--status'], cleanEnv);
+  const raw = await runCapture(invocation, { cwd: process.cwd(), env: cleanEnv, timeoutMs });
+  if (raw.spawnError || raw.timedOut) {
+    return {
+      signedIn: false,
+      exitCode: raw.exitCode,
+      raw: raw.stderr || raw.stdout,
+      error: raw.spawnError || 'AGY_LOGIN_STATUS_TIMEOUT',
+    };
+  }
+  return parseAgyLoginStatusOutput(raw.stdout, raw.stderr, raw.exitCode);
+}
+
+/**
+ * Stops any lingering shared background `agy server` process so old-account
+ * servers do not stay alive when idle or after an account switch.
+ * NEVER calls `agy logout` (which would sign out the Antigravity App).
+ */
+export async function stopAgyBackgroundServer(
+  binPath?: string,
+  env?: NodeJS.ProcessEnv,
+  timeoutMs = 8_000,
+): Promise<boolean> {
+  try {
+    const resolvedBin = resolveAgyBin(env, binPath);
+    const cleanEnv = sanitizeAgyCliEnv(env);
+    const invocation = resolveAgyInvocation(resolvedBin, ['server', 'stop'], cleanEnv);
+    const raw = await runCapture(invocation, { cwd: process.cwd(), env: cleanEnv, timeoutMs });
+    return !raw.spawnError && !raw.timedOut && raw.exitCode === 0;
+  } catch {
+    return false;
+  }
+}
+
 export async function runAgyNative(input: AgyNativeRunInput): Promise<AgyNativeRunResult> {
   const started = Date.now();
   const timeoutMs = Math.max(1000, input.timeoutMs ?? 300_000);
-  const args = buildAgyArgs({ prompt: input.prompt, modelSlug: input.modelSlug, mode: input.mode });
-  const invocation = resolveAgyInvocation(input.binPath, args, input.env);
-  const raw = await runCapture(invocation, {
-    cwd: input.cwd,
-    env: input.env,
-    timeoutMs,
+  const cleanEnv = sanitizeAgyCliEnv(input.env);
+  if (input.mode === 'plan') {
+    cleanEnv.AGY_SOLO = '1';
+  }
+  const shouldSkipParity =
+    input.skipParityCheck === true || input.env?.AGY_SKIP_PARITY_CHECK === '1';
+  let startupWaitedMs = 0;
+  let startupAttempts = 0;
+  if (!shouldSkipParity) {
+    const wake = await sharedAgyCliLifecycle.ensureReadyForRequest({
+      binPath: input.binPath,
+      env: cleanEnv,
+      startupTimeoutMs: input.startupTimeoutMs,
+      parityOptions: input.parityOptions,
+      checkCliStatus: (probeTimeoutMs) => checkAgyLoginStatus(input.binPath, cleanEnv, probeTimeoutMs),
+      stopStaleServer: () => stopAgyBackgroundServer(input.binPath, cleanEnv),
+    });
+    startupWaitedMs = wake.waitedMs;
+    startupAttempts = wake.attempts;
+    if (!wake.ok) {
+      return {
+        ok: false,
+        exitCode: null,
+        signal: null,
+        timedOut: false,
+        finalText: '',
+        events: [],
+        tokenUsage: {},
+        durationMs: Date.now() - started,
+        startupWaitedMs,
+        startupAttempts,
+        billingDomain: 'antigravity_native',
+        quotaExhausted: false,
+        rateLimited: false,
+        failureKind: wake.parity.code,
+        stderr: wake.parity.detail,
+      };
+    }
+  }
+  const args = buildAgyArgs({
+    prompt: input.prompt,
+    modelSlug: input.modelSlug,
+    mode: input.mode,
+    noServer: input.noServer,
   });
+  const invocation = resolveAgyInvocation(input.binPath, args, cleanEnv);
+  let pollingTimer: NodeJS.Timeout | undefined;
+  let raw: CapturedRun;
+  sharedAgyCliLifecycle.beginExecution();
+  try {
+    if (!shouldSkipParity) {
+      pollingTimer = setInterval(() => {
+        sharedAgyAccountParityGuard.checkForAppSwitchNow(input.parityOptions);
+      }, 1000);
+      pollingTimer.unref?.();
+    }
+    raw = await runCapture(invocation, {
+      cwd: input.cwd,
+      env: cleanEnv,
+      timeoutMs,
+    });
+  } finally {
+    if (pollingTimer) clearInterval(pollingTimer);
+    await sharedAgyCliLifecycle.endExecution();
+  }
   const parsed = parseAgyStreamJson(raw.stdout);
   const classified = classifyAgyFailure({
     exitCode: raw.exitCode,
@@ -347,6 +518,7 @@ export async function runAgyNative(input: AgyNativeRunInput): Promise<AgyNativeR
     events: parsed.events,
     tokenUsage: parsed.tokenUsage,
     durationMs: Date.now() - started,
+    ...(startupAttempts > 0 ? { startupWaitedMs, startupAttempts } : {}),
     billingDomain: 'antigravity_native',
     quotaExhausted: classified.quotaExhausted,
     rateLimited: classified.rateLimited,
@@ -358,10 +530,15 @@ export async function runAgyNative(input: AgyNativeRunInput): Promise<AgyNativeR
 export async function discoverAgyModels(
   binPath?: string,
   env: NodeJS.ProcessEnv = process.env,
-  timeoutMs = 15_000,
+  timeoutMs = 30_000,
 ): Promise<{ available: boolean; models: AgyNativeModel[]; error?: string; raw?: string }> {
-  const invocation = resolveAgyInvocation(binPath, ['models'], env);
-  const raw = await runCapture(invocation, { cwd: process.cwd(), env, timeoutMs });
+  const cleanEnv = sanitizeAgyCliEnv(env);
+  const invocation = resolveAgyInvocation(binPath, ['models'], cleanEnv);
+  let raw = await runCapture(invocation, { cwd: process.cwd(), env: cleanEnv, timeoutMs });
+  if (raw.timedOut && !raw.spawnError) {
+    // Cold-start retry once so initial CLI startup does not fail model discovery.
+    raw = await runCapture(invocation, { cwd: process.cwd(), env: cleanEnv, timeoutMs });
+  }
   const missingBinary =
     Boolean(raw.spawnError) ||
     (raw.exitCode !== 0 && /(MODULE_NOT_FOUND|Cannot find module|ENOENT|not recognized|is not recognized)/i.test(raw.stderr));
@@ -402,9 +579,25 @@ export async function discoverAgyModels(
       }
     }
   } catch {
-    for (const line of raw.stdout.split(/\r?\n/)) {
-      const m = /^(?:[-*]\s*)?([a-zA-Z0-9._:/-]+)\s*$/.exec(line.trim());
-      if (m && !/^(models?|available|usage|help)$/i.test(m[1])) models.push({ slug: m[1] });
+    for (const rawLine of raw.stdout.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (/^(fetching|models?|available|usage|help)\b/i.test(line)) continue;
+      const withDisplay = /^(?:[-*]\s*)?([a-zA-Z0-9][a-zA-Z0-9._:/-]*)(?:\t+|\s{2,})(.+)$/.exec(line);
+      let candidate: { slug: string; displayName?: string } | null = null;
+      if (withDisplay) {
+        candidate = { slug: withDisplay[1], displayName: withDisplay[2].trim() };
+      } else {
+        const plain = /^(?:[-*]\s*)?([a-zA-Z0-9][a-zA-Z0-9._:/-]*)$/.exec(line);
+        if (plain) candidate = { slug: plain[1] };
+      }
+      if (!candidate || candidate.slug.includes('...')) continue;
+      if (/^(models?|available|usage|help)$/i.test(candidate.slug)) continue;
+      models.push(
+        candidate.displayName
+          ? { slug: candidate.slug, displayName: candidate.displayName }
+          : { slug: candidate.slug },
+      );
     }
   }
   return { available: true, models };
@@ -416,7 +609,7 @@ export async function runAgyUsage(
   timeoutMs = 15_000,
 ): Promise<{ available: boolean; raw: string; exhausted: boolean; error?: string }> {
   const invocation = resolveAgyInvocation(binPath, ['usage'], env);
-  const raw = await runCapture(invocation, { cwd: process.cwd(), env, timeoutMs });
+  const raw = await runCapture(invocation, { cwd: process.cwd(), env: sanitizeAgyCliEnv(env), timeoutMs });
   if (
     Boolean(raw.spawnError) ||
     (raw.exitCode !== 0 && /(MODULE_NOT_FOUND|Cannot find module|ENOENT|not recognized|is not recognized)/i.test(raw.stderr))
@@ -427,3 +620,5 @@ export async function runAgyUsage(
   const exhausted = raw.exitCode === 3 || /(0%|exhausted|quota reached|no quota|额度.*用完|额度不足)/i.test(text);
   return { available: true, raw: text.slice(0, 1000), exhausted, ...(raw.exitCode !== 0 ? { error: `AGY_USAGE_EXIT_${raw.exitCode}` } : {}) };
 }
+
+sharedAgyAccountParityGuard.registerKillActiveProcesses((reason) => killAllActiveAgyProcesses(reason));

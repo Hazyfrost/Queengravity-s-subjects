@@ -578,6 +578,7 @@ export class RouterMemoryMiddleware {
     providers: ProviderConfig[];
     disabledProviders?: string[];
     modeLabel?: string;
+    authAlerts?: string[];
   }): RoutingCardPayload | null {
     if (!this.isAvailable() || !this.db || !this.circuit) return null;
     const nowMs = this.now();
@@ -587,6 +588,7 @@ export class RouterMemoryMiddleware {
       disabledProviders: input.disabledProviders,
       modeLabel: input.modeLabel,
       openCircuits: this.circuit.listOpenOrHalfOpen(nowMs),
+      ...(input.authAlerts ? { authAlerts: input.authAlerts } : {}),
       nowMs,
     });
     writeRoutingCardCacheAtomic(this.hubDir, card);

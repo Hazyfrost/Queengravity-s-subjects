@@ -304,11 +304,12 @@ class ProviderCheckinScheduler {
         }
         return this.activeTarget(providerId);
     }
-    /** Non-default accounts are pinned to their private profile directory; default keeps host behaviour. */
+    /** Resolve the authoritative profile directory for any account (including isolated `default`). */
+    profileIdForAccount(providerId, accountId = 'default') {
+        return (0, accounts_1.resolveAuthoritativeProfileDir)(this.opts.hubDir, providerId, accountId);
+    }
     profileIdFor(target) {
-        return target.accountId === 'default'
-            ? undefined
-            : (0, accounts_1.getProfileDir)(this.opts.hubDir, target.providerId, target.accountId);
+        return (0, accounts_1.resolveAuthoritativeProfileDir)(this.opts.hubDir, target.providerId, target.accountId);
     }
     due(target) {
         const driver = this.opts.registry.getDriver(target.providerId);
@@ -319,10 +320,11 @@ class ProviderCheckinScheduler {
         const today = driver.getBizDate(now);
         const rec = this.record(target);
         const authMtime = this.authMtime(adapter, this.profileIdFor(target));
-        if (rec.status === 'auth_required')
-            return authMtime !== null && authMtime !== rec.authMtimeMs;
+        // Check day rollover BEFORE auth_required so check-in never deadlocks across midnight.
         if (rec.lastBizDate !== today)
             return authMtime !== null;
+        if (rec.status === 'auth_required')
+            return authMtime !== null && authMtime !== rec.authMtimeMs;
         if (rec.status === 'signed' ||
             rec.status === 'already_signed' ||
             rec.status === 'unsupported' ||

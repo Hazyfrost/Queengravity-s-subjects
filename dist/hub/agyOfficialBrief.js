@@ -21,11 +21,11 @@ exports.MAX_SNIPPET_LINES = 50;
 exports.MAX_EXACT_ERROR_CHARS = 1500;
 exports.AGY_OFFICIAL_ADVISOR_ROLE_NAME = 'agy-official-advisor';
 exports.AGY_OFFICIAL_ADVISOR_SYSTEM_PROMPT = [
-    'You are a high-end read-only architecture and debugging advisor.',
+    'You are a high-end read-only architecture and debugging advisor (AGY_SOLO=1, tool-free headless advisory mode).',
     'STRICT BUDGET & SCOPE RULES:',
     '1. Work ONLY from the structured EscalationBriefV1 report provided by the main agent.',
-    '2. Do NOT scan the repository, do NOT read large files, and do NOT attempt to edit files or run shell commands.',
-    '3. Respond in a single concise turn (<= 1,200 tokens) with:',
+    '2. Do NOT call any MCP tools (including subagent-hub / get_worker_capabilities), do NOT scan the repository, do NOT read files, and do NOT attempt to edit files or run shell commands.',
+    '3. Respond directly in plain Markdown in a single concise turn (<= 1,200 tokens) with:',
     '   - `root_cause`: precise root cause analysis',
     '   - `fix_plan`: minimal, exact step-by-step patch instructions for cheap workers',
     '   - `verify_command`: deterministic check to confirm the fix',

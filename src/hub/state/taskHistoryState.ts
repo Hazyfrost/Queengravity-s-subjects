@@ -724,6 +724,24 @@ export function migrateState(
         ...(typeof rec.consecutiveSuccesses === 'number' && Number.isFinite(rec.consecutiveSuccesses)
           ? { consecutiveSuccesses: Math.max(0, Math.floor(rec.consecutiveSuccesses)) }
           : {}),
+        ...(rec.state === 'steady' || rec.state === 'backed_off' || rec.state === 'probing'
+          ? { state: rec.state }
+          : {}),
+        ...(typeof rec.preProbeCap === 'number' && Number.isFinite(rec.preProbeCap)
+          ? { preProbeCap: Math.max(1, Math.floor(rec.preProbeCap)) }
+          : {}),
+        ...(typeof rec.nextProbeAt === 'number' && Number.isFinite(rec.nextProbeAt)
+          ? { nextProbeAt: Math.floor(rec.nextProbeAt) }
+          : {}),
+        ...(typeof rec.probeIntervalMs === 'number' && Number.isFinite(rec.probeIntervalMs)
+          ? { probeIntervalMs: Math.max(10_000, Math.floor(rec.probeIntervalMs)) }
+          : {}),
+        ...(typeof rec.saturatedSuccesses === 'number' && Number.isFinite(rec.saturatedSuccesses)
+          ? { saturatedSuccesses: Math.max(0, Math.floor(rec.saturatedSuccesses)) }
+          : {}),
+        ...(typeof rec.lastDebounceAt === 'number' && Number.isFinite(rec.lastDebounceAt)
+          ? { lastDebounceAt: Math.floor(rec.lastDebounceAt) }
+          : {}),
       };
     }
     if (Object.keys(cleanCaps).length > 0) state.providerConcurrencyCaps = cleanCaps;

@@ -23,6 +23,15 @@ export function handleAgyOfficialRoutes(ctx: HubRouteContext): boolean {
     });
     return true;
   }
+  if (method === 'GET' && pathname === '/_hub/agy-official/parity') {
+    const statusSnap = sharedAgyOfficialCoordinator.getStatusSnapshot();
+    sendJson(res, 200, {
+      ok: true,
+      parity: statusSnap.accountParity,
+      cliLifecycle: statusSnap.cliLifecycle,
+    });
+    return true;
+  }
   return false;
 }
 
@@ -122,15 +131,75 @@ export async function handleAgyOfficialPostRoutes(
 
   if (pathname === '/_hub/agy-official/advisory/settle') {
     const ticketId = String(body.ticketId || '').trim();
-    const status = body.status === 'failed' ? 'failed' : 'completed';
+    const outcome = typeof body.outcome === 'string' ? body.outcome.trim().toLowerCase() : '';
+    const isFailed =
+      body.status === 'failed' ||
+      outcome === 'error' ||
+      outcome === 'aborted' ||
+      outcome === 'rate_limited';
+    const status = isFailed ? 'failed' : 'completed';
+    const rateLimitedOrForbidden =
+      body.rateLimitedOrForbidden === true || outcome === 'rate_limited';
+    const errorText =
+      typeof body.error === 'string' && body.error.trim()
+        ? body.error
+        : isFailed && typeof body.summary === 'string' && body.summary.trim()
+          ? body.summary
+          : undefined;
     const settled = sharedAgyOfficialCoordinator.settleTicket(ticketId, {
       status,
       ...(typeof body.actualInputTokens === 'number' ? { actualInputTokens: body.actualInputTokens } : {}),
       ...(typeof body.actualOutputTokens === 'number' ? { actualOutputTokens: body.actualOutputTokens } : {}),
-      rateLimitedOrForbidden: body.rateLimitedOrForbidden === true,
-      ...(typeof body.error === 'string' ? { error: body.error } : {}),
+      rateLimitedOrForbidden,
+      ...(errorText ? { error: errorText } : {}),
     });
     sendJson(res, settled.ok ? 200 : 404, settled);
+    return true;
+  }
+
+  if (pathname === '/_hub/agy-official/parity/check') {
+    const resCheck = await sharedAgyOfficialCoordinator.checkAccountParity({
+      binPath: typeof body.binPath === 'string' ? body.binPath : undefined,
+    });
+    sendJson(res, resCheck.ok ? 200 : 409, {
+      ok: resCheck.ok,
+      code: resCheck.code,
+      appMasked: resCheck.appMasked,
+      cliMasked: resCheck.cliMasked,
+      switchedFrom: resCheck.switchedFrom,
+      detail: resCheck.detail,
+      checkedAt: resCheck.checkedAt,
+      snapshot: sharedAgyOfficialCoordinator.getStatusSnapshot().accountParity,
+    });
+    return true;
+  }
+
+  if (pathname === '/_hub/agy-official/cli/stop') {
+    const stopRes = await sharedAgyOfficialCoordinator.stopCliProcesses({
+      binPath: typeof body.binPath === 'string' ? body.binPath : undefined,
+    });
+    sendJson(res, 200, { ok: true, ...stopRes });
+    return true;
+  }
+
+  if (pathname === '/_hub/agy-official/advisory/run-cli') {
+    const ticketId = String(body.ticketId || '');
+    const cwd = String(body.cwd || process.cwd());
+    const runRes = await sharedAgyOfficialCoordinator.executeAdvisoryViaCli({
+      ticketId,
+      cwd,
+      ...(typeof body.binPath === 'string' ? { binPath: body.binPath } : {}),
+      ...(typeof body.timeoutMs === 'number' ? { timeoutMs: body.timeoutMs } : {}),
+      ...(typeof body.startupTimeoutMs === 'number' ? { startupTimeoutMs: body.startupTimeoutMs } : {}),
+    });
+    const status = runRes.ok
+      ? 200
+      : runRes.code === 'AGY_TICKET_INVALID'
+        ? 400
+        : runRes.code && runRes.code.startsWith('AGY_') && runRes.code.includes('ACCOUNT')
+          ? 409
+          : 502;
+    sendJson(res, status, runRes);
     return true;
   }
 

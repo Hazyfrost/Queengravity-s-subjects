@@ -16,9 +16,16 @@ export interface DemiurgeCircuitSnapshot {
     totalInWindow: number;
     failureRate: number;
 }
+export interface DynamicConcurrencyBudgetSnapshot {
+    globalCap: number;
+    globalFree?: number;
+    routableProviders?: number;
+}
 export interface DemiurgeAdmissionTrackerOptions {
     maxConcurrent?: number;
     maxPerSession?: number;
+    /** Optional dynamic provider-scaled concurrency budget (overrides static 4/2). */
+    dynamicMaxConcurrent?: () => DynamicConcurrencyBudgetSnapshot | number;
     circuitOpenMs?: number;
     failureWindowMs?: number;
     now?: () => number;
@@ -27,7 +34,7 @@ export type DemiurgeAdmissionDecision = {
     ok: true;
 } | {
     ok: false;
-    code: 'HUB_SATURATED' | 'SESSION_CIRCUIT_OPEN';
+    code: 'HUB_SATURATED' | 'SESSION_CIRCUIT_OPEN' | 'NO_ELIGIBLE_PROVIDER';
     status: 503;
     details: Record<string, unknown>;
 };
@@ -38,6 +45,7 @@ export type DemiurgeAdmissionDecision = {
 export declare class DemiurgeAdmissionTracker {
     private readonly maxConcurrent;
     private readonly maxPerSession;
+    private readonly dynamicMaxConcurrent?;
     private readonly circuitOpenMs;
     private readonly failureWindowMs;
     private readonly now;

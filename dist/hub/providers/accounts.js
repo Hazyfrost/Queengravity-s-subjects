@@ -36,6 +36,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.ProviderAccountStore = exports.ProviderAccountError = void 0;
 exports.toProviderAccountPublic = toProviderAccountPublic;
 exports.getProfileDir = getProfileDir;
+exports.resolveAuthoritativeProfileDir = resolveAuthoritativeProfileDir;
 exports.parseProviderAccountKey = parseProviderAccountKey;
 exports.getQoderProfilePathOverrides = getQoderProfilePathOverrides;
 exports.buildProviderLaunchDescriptor = buildProviderLaunchDescriptor;
@@ -138,6 +139,25 @@ function getProfileDir(hubDir, providerId, accountId) {
         return (0, workbuddyProfiles_1.getWorkbuddyProfileDir)(hubDir, providerId, accountId);
     }
     return path.join(hubDir, 'profiles', providerId, accountId);
+}
+/**
+ * Authoritative profile directory resolver shared across execution, check-in,
+ * snapshot projection, and keepalive. For `default`, returns the isolated
+ * `<hubDir>/profiles/<providerId>/default` dir when present on disk so all
+ * subsystems read the same credentials instead of split-braining with host dirs.
+ */
+function resolveAuthoritativeProfileDir(hubDir, providerId, accountId = 'default') {
+    if (!hubDir)
+        return undefined;
+    try {
+        const dir = getProfileDir(hubDir, providerId, accountId || 'default');
+        if (accountId && accountId !== 'default')
+            return dir;
+        return fs.existsSync(dir) ? dir : undefined;
+    }
+    catch {
+        return undefined;
+    }
 }
 /** Parse a canonical account key (`family:region:accountId`), with `intl` -> `global`. */
 function parseProviderAccountKey(raw) {

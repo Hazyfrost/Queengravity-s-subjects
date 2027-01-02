@@ -105,7 +105,10 @@ export type HubPublicSnapshotWithOrchestrator = HubPublicSnapshot & {
  * failure while reading a tracker collapses this to `undefined` so the snapshot
  * contract never breaks.
  */
-export declare function buildResilienceSnapshot(state: HubPublicSnapshot['state'] | undefined, providerStats: Record<string, ProviderTelemetryStats> | undefined, at: number): HubResilienceSnapshot | undefined;
+export declare function buildResilienceSnapshot(state: HubPublicSnapshot['state'] | undefined, providerStats: Record<string, ProviderTelemetryStats> | undefined, at: number, authInputs?: {
+    providerCheckins?: HubPublicSnapshot['providerCheckins'];
+    workbuddySources?: HubPublicSnapshot['workbuddySources'];
+}): HubResilienceSnapshot | undefined;
 /**
  * Merge telemetry + HUD visual telemetry into a public snapshot
  * (Contract v2 §1, §5; Contract UI v3.2 §3).

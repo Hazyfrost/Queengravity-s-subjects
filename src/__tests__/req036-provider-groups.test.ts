@@ -30,8 +30,8 @@ describe('REQ-036: AI provider group manager & free-quota concurrent dispatch en
       maxGroupConcurrency: 100,
       taskScope: 'readonly_and_simple',
     });
-    expect(group.maxConcurrencyPerProvider).toBe(3);
-    expect(group.maxGroupConcurrency).toBe(16);
+    expect(group.maxConcurrencyPerProvider).toBe(16);
+    expect(group.maxGroupConcurrency).toBe(64);
 
     expect(
       mgr.selectCandidate('free-pool', { hubState: store.getState(), taskKind: 'readonly' }),

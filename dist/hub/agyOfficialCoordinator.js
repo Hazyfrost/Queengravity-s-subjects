@@ -13,7 +13,11 @@ const node_crypto_1 = require("node:crypto");
 const agyOfficialCatalog_1 = require("./agyOfficialCatalog");
 const loopDeadlockDetector_1 = require("./loopDeadlockDetector");
 const agyOfficialBrief_1 = require("./agyOfficialBrief");
-const DEFAULT_TICKET_TTL_MS = 180000;
+const agyAccountParityGuard_1 = require("./agyAccountParityGuard");
+const agyNativeDriver_1 = require("./drivers/agyNativeDriver");
+const agyCliLifecycle_1 = require("./agyCliLifecycle");
+const DEFAULT_TICKET_TTL_MS = 360000;
+const DEFAULT_CLI_EXEC_TIMEOUT_MS = 240000;
 const DEFAULT_GRANT_TTL_MS = 5 * 60000;
 const MAX_AUDIT_ENTRIES = 30;
 class AgyOfficialCoordinator {
@@ -28,6 +32,8 @@ class AgyOfficialCoordinator {
         this.audit = [];
         this.catalog = options.catalog ?? agyOfficialCatalog_1.sharedAgyOfficialCatalog;
         this.deadlock = options.deadlock ?? loopDeadlockDetector_1.sharedLoopDeadlockDetector;
+        this.parityGuard = options.parityGuard ?? agyAccountParityGuard_1.sharedAgyAccountParityGuard;
+        this.cliLifecycle = options.cliLifecycle ?? agyCliLifecycle_1.sharedAgyCliLifecycle;
         this.now = options.now ?? Date.now;
         this.dayKey = this.currentDayKey();
         this.settings = {
@@ -40,6 +46,36 @@ class AgyOfficialCoordinator {
             cooldownMinutes: 15,
             ...options.initialSettings,
         };
+        this.parityGuard.onAccountSwitch((ev) => {
+            const t = this.now();
+            if (this.activeTicket) {
+                this.pushAudit({
+                    ticketId: this.activeTicket.ticketId,
+                    sessionId: this.activeTicket.sessionId,
+                    trigger: this.activeTicket.trigger,
+                    model: this.activeTicket.resolvedModel,
+                    status: 'revoked',
+                    estimatedInputTokens: this.activeTicket.estimatedInputTokens,
+                    error: ev.reason,
+                    timestamp: t,
+                });
+                this.activeTicket = null;
+            }
+            if (this.activeGrant) {
+                this.activeGrant.consumed = true;
+                this.activeGrant = null;
+            }
+            const resettable = this.catalog;
+            if (typeof resettable.resetForTests === 'function')
+                resettable.resetForTests();
+            else if (typeof resettable.clearCache === 'function')
+                resettable.clearCache();
+            else if (typeof resettable.reset === 'function')
+                resettable.reset();
+            else if (typeof resettable.clear === 'function')
+                resettable.clear();
+            this.cliLifecycle.forceStop(this.now);
+        });
     }
     currentDayKey() {
         return new Date(this.now()).toISOString().slice(0, 10);
@@ -352,6 +388,82 @@ class AgyOfficialCoordinator {
         });
         return { ok: true, code: 'SETTLED' };
     }
+    async checkAccountParity(options) {
+        return this.parityGuard.verifyBeforeCliCall({
+            binPath: options?.binPath,
+            checkCliStatus: () => (0, agyNativeDriver_1.checkAgyLoginStatus)(options?.binPath),
+        });
+    }
+    async stopCliProcesses(options) {
+        const killedProcesses = (0, agyNativeDriver_1.killAllActiveAgyProcesses)();
+        const stoppedServer = await (0, agyNativeDriver_1.stopAgyBackgroundServer)(options?.binPath);
+        this.cliLifecycle.forceStop(this.now);
+        return {
+            killedProcesses,
+            stoppedServer,
+            cliLifecycle: this.cliLifecycle.getSnapshot(),
+        };
+    }
+    async executeAdvisoryViaCli(input) {
+        const ticket = this.verifyTicket(input.ticketId);
+        if (!ticket) {
+            return {
+                ok: false,
+                code: 'AGY_TICKET_INVALID',
+                error: 'No matching active advisory ticket.',
+                ticketId: input.ticketId,
+            };
+        }
+        const startupTimeoutMs = typeof input.startupTimeoutMs === 'number' && Number.isFinite(input.startupTimeoutMs)
+            ? Math.max(0, input.startupTimeoutMs)
+            : agyCliLifecycle_1.DEFAULT_AGY_CLI_STARTUP_TIMEOUT_MS;
+        const execTimeoutMs = typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs)
+            ? Math.max(1000, input.timeoutMs)
+            : DEFAULT_CLI_EXEC_TIMEOUT_MS;
+        // Extend ticket TTL so cold-start wakeup + account sync + model thinking never expire the ticket mid-flight.
+        if (this.activeTicket && this.activeTicket.ticketId === ticket.ticketId) {
+            const extendedExpiry = this.now() + startupTimeoutMs + execTimeoutMs + 30000;
+            if (extendedExpiry > this.activeTicket.expiresAt) {
+                this.activeTicket.expiresAt = extendedExpiry;
+            }
+        }
+        const runner = input.runner ?? agyNativeDriver_1.runAgyNative;
+        const res = await runner({
+            prompt: ticket.compiledPrompt,
+            cwd: input.cwd,
+            modelSlug: ticket.resolvedModel,
+            mode: 'plan',
+            noServer: true,
+            binPath: input.binPath,
+            startupTimeoutMs,
+            timeoutMs: execTimeoutMs,
+        });
+        const failureText = res.ok ? undefined : res.failureKind || res.stderr || 'CLI_EXECUTION_FAILED';
+        this.settleTicket(ticket.ticketId, {
+            status: res.ok ? 'completed' : 'failed',
+            ...(typeof res.tokenUsage?.inputTokens === 'number'
+                ? { actualInputTokens: res.tokenUsage.inputTokens }
+                : {}),
+            ...(typeof res.tokenUsage?.outputTokens === 'number'
+                ? { actualOutputTokens: res.tokenUsage.outputTokens }
+                : {}),
+            rateLimitedOrForbidden: res.rateLimited || res.failureKind === 'rate_limited' || res.failureKind === 'auth_error',
+            ...(failureText ? { error: failureText } : {}),
+        });
+        return {
+            ok: res.ok,
+            code: res.ok ? 'OK' : res.failureKind || 'AGY_CLI_FAILED',
+            ticketId: ticket.ticketId,
+            model: res.modelSlug ?? ticket.resolvedModel,
+            finalText: res.finalText,
+            tokenUsage: res.tokenUsage,
+            durationMs: res.durationMs,
+            ...(typeof res.startupWaitedMs === 'number' ? { startupWaitedMs: res.startupWaitedMs } : {}),
+            ...(typeof res.startupAttempts === 'number' ? { startupAttempts: res.startupAttempts } : {}),
+            ...(res.failureKind ? { failureKind: res.failureKind } : {}),
+            ...(res.ok ? {} : { error: res.stderr }),
+        };
+    }
     getStatusSnapshot() {
         this.rolloverDayIfNeeded();
         this.pruneExpired();
@@ -376,6 +488,8 @@ class AgyOfficialCoordinator {
             },
             catalog: snap,
             ...(preview ? { resolvedPreviewModel: preview } : {}),
+            accountParity: this.parityGuard.getSnapshot(),
+            cliLifecycle: this.cliLifecycle.getSnapshot(),
             audit: [...this.audit],
         };
     }

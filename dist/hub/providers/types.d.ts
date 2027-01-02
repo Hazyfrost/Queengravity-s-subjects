@@ -32,7 +32,7 @@ export interface EphemeralCredential {
     /** Provider-specific ephemeral metadata (e.g. Trae device/JWT hints). Never persisted/exported. */
     readonly meta?: Readonly<Record<string, string>>;
 }
-export type CredentialLoginStatus = 'logged_in' | 'expired' | 'invalid' | 'missing';
+export type CredentialLoginStatus = 'logged_in' | 'expired' | 'invalid' | 'missing' | 'unverified';
 export interface CredentialStatus {
     loggedIn: boolean;
     status: CredentialLoginStatus;

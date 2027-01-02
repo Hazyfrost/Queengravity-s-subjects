@@ -2160,6 +2160,13 @@ export function renderAgyOfficialCard(deps: WorkbuddyCardDeps): string {
       resolvedPreviewModel?: string;
       discoveredModels?: Array<{ slug: string; displayName?: string }>;
       activeGrant?: { grantId: string; userAuthorizationQuote: string } | null;
+      accountParity?: {
+        ok: boolean;
+        locked: boolean;
+        lockedReason: string | null;
+        lastVerifiedAccountMasked?: string;
+        lastCheck?: { ok: boolean; code: string; detail?: string } | null;
+      };
     };
   })?.agyOfficial;
   const enabled = agyState?.enabled === true;
@@ -2189,6 +2196,12 @@ export function renderAgyOfficialCard(deps: WorkbuddyCardDeps): string {
   const stopBanner = emergencyStop
     ? `<div class="agy-hub-banner agy-hub-banner--warn"><span>Emergency Stop active — calls paused.</span><button type="button" class="agy-hub-btn agy-hub-btn--xs" data-agy-hub-control="agy-official-clear-emergency-stop">Resume</button></div>`
     : '';
+  const parity = agyState?.accountParity;
+  const parityBanner = parity
+    ? parity.locked || !parity.ok
+      ? `<div class="agy-hub-banner agy-hub-banner--warn"><span>Account Parity: <code>${esc(parity.lockedReason || parity.lastCheck?.code || 'UNVERIFIED')}</code> — fail-closed, CLI calls blocked.${parity.lastVerifiedAccountMasked ? ` Last verified: <code>${esc(parity.lastVerifiedAccountMasked)}</code>.` : ''}</span></div>`
+      : `<div class="agy-hub-banner agy-hub-banner--readonly" style="margin:8px 0;"><span>Account Parity: <code>PARITY_OK</code>${parity.lastVerifiedAccountMasked ? ` · App = CLI <code>${esc(parity.lastVerifiedAccountMasked)}</code>` : ''}</span></div>`
+    : '';
   const pinBtn = `<button type="button" class="agy-hub-btn agy-hub-btn--sm${pinned ? ' agy-hub-active' : ''}" data-agy-hub-control="pin" data-agy-hub-value="agy_official" aria-pressed="${pinned ? 'true' : 'false'}">${pinned ? 'Pinned' : 'Pin'}</button>`;
   return (
     `<div class="agy-hub-panel-head">` +
@@ -2199,7 +2212,7 @@ export function renderAgyOfficialCard(deps: WorkbuddyCardDeps): string {
     `<div class="agy-hub-provider-type-row"><span class="agy-hub-cat-pill agy-hub-cat-pill--native">Native</span>` +
     `<span class="agy-hub-panel-sub">Official native path · Zero token extraction</span>` +
     `<span class="agy-hub-head-spacer"></span>${pinBtn}</div></div>` +
-    `<div class="agy-hub-panel-body agy-hub-card-stack">${grantBanner}${stopBanner}` +
+    `<div class="agy-hub-panel-body agy-hub-card-stack">${grantBanner}${stopBanner}${parityBanner}` +
     `<div class="agy-hub-card agy-hub-native-hero${active ? ' agy-hub-native-hero--active' : ''}">` +
     `<div class="agy-hub-row"><span>${active ? '<span class="agy-hub-dot-live" aria-hidden="true"></span>' : ''}<strong>Low-End Official Proxy</strong></span>` +
     `<button type="button" class="agy-hub-btn agy-hub-btn--sm${active ? ' agy-hub-btn--active-red' : ''}" data-agy-hub-control="agy-official-toggle" data-agy-hub-value="${enabled ? 'false' : 'true'}" aria-pressed="${enabled ? 'true' : 'false'}">${active ? 'ON · Active (Click to Disable)' : 'OFF · Click to Enable'}</button></div>` +

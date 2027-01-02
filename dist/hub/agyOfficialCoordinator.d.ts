@@ -1,6 +1,9 @@
 import { AgyOfficialCatalog, type AgyOfficialCatalogSnapshot, type AgyOfficialSelectionMode } from './agyOfficialCatalog';
 import { LoopDeadlockDetector, type LoopDeadlockEvaluation } from './loopDeadlockDetector';
 import { type EscalationBriefV1 } from './agyOfficialBrief';
+import { type AccountParityResult, type AccountParitySnapshot, type AgyAccountParityGuard } from './agyAccountParityGuard';
+import { runAgyNative, type AgyNativeRunResult } from './drivers/agyNativeDriver';
+import { type AgyCliLifecycleManager, type AgyCliLifecycleSnapshot } from './agyCliLifecycle';
 export type AgyOfficialTrigger = 'loop_deadlock' | 'user_verbal_auth';
 export interface AgyOfficialSettings {
     enabled: boolean;
@@ -67,6 +70,27 @@ export interface RequestAdvisoryResult {
     loopEvaluation?: LoopDeadlockEvaluation;
     offendingFields?: string[];
 }
+export interface ExecuteAdvisoryViaCliInput {
+    ticketId: string;
+    cwd: string;
+    binPath?: string;
+    timeoutMs?: number;
+    startupTimeoutMs?: number;
+    runner?: typeof runAgyNative;
+}
+export interface ExecuteAdvisoryViaCliResult {
+    ok: boolean;
+    code?: string;
+    error?: string;
+    ticketId: string;
+    model?: string;
+    finalText?: string;
+    tokenUsage?: AgyNativeRunResult['tokenUsage'];
+    durationMs?: number;
+    startupWaitedMs?: number;
+    startupAttempts?: number;
+    failureKind?: string;
+}
 export interface AgyOfficialStatusSnapshot {
     providerId: 'agy_official';
     label: 'Agy Official';
@@ -81,6 +105,8 @@ export interface AgyOfficialStatusSnapshot {
     };
     catalog: AgyOfficialCatalogSnapshot | null;
     resolvedPreviewModel?: string;
+    accountParity: AccountParitySnapshot;
+    cliLifecycle: AgyCliLifecycleSnapshot;
     audit: AgyOfficialAuditEntry[];
 }
 export declare class AgyOfficialCoordinator {
@@ -96,10 +122,14 @@ export declare class AgyOfficialCoordinator {
     private readonly audit;
     private readonly catalog;
     private readonly deadlock;
+    private readonly parityGuard;
+    private readonly cliLifecycle;
     private readonly now;
     constructor(options?: {
         catalog?: AgyOfficialCatalog;
         deadlock?: LoopDeadlockDetector;
+        parityGuard?: AgyAccountParityGuard;
+        cliLifecycle?: AgyCliLifecycleManager;
         now?: () => number;
         initialSettings?: Partial<AgyOfficialSettings>;
     });
@@ -126,6 +156,17 @@ export declare class AgyOfficialCoordinator {
         ok: boolean;
         code: string;
     };
+    checkAccountParity(options?: {
+        binPath?: string;
+    }): Promise<AccountParityResult>;
+    stopCliProcesses(options?: {
+        binPath?: string;
+    }): Promise<{
+        killedProcesses: number;
+        stoppedServer: boolean;
+        cliLifecycle: AgyCliLifecycleSnapshot;
+    }>;
+    executeAdvisoryViaCli(input: ExecuteAdvisoryViaCliInput): Promise<ExecuteAdvisoryViaCliResult>;
     getStatusSnapshot(): AgyOfficialStatusSnapshot;
 }
 export declare const sharedAgyOfficialCoordinator: AgyOfficialCoordinator;

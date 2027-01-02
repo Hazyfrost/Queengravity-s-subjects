@@ -311,13 +311,25 @@ export function parseQoderAccountRecord(raw: unknown): QoderAccountRecord | null
     scalarString(obj.user_id) ??
     scalarString(obj.userId);
   if (!uid) return null;
-  const expiresAt = expiresAtToMs(obj.expiresAt ?? obj.expires_at);
+  const expiresAt = expiresAtToMs(
+    obj.expiresAt ?? obj.expires_at ?? obj.expire_time ?? obj.expireTime,
+  );
+  const refreshExpiresAt = expiresAtToMs(
+    obj.refresh_token_expire_time ??
+      obj.refreshTokenExpiresAt ??
+      obj.refresh_expires_at ??
+      obj.refreshExpireTime,
+  );
+  const effectiveExpiresAt =
+    refreshToken && refreshExpiresAt !== undefined && (expiresAt === undefined || refreshExpiresAt > expiresAt)
+      ? refreshExpiresAt
+      : expiresAt;
   return {
     uid,
     ...(accessToken ? { accessToken } : {}),
     ...(refreshToken ? { refreshToken } : {}),
     ...(personalToken ? { personalToken } : {}),
-    ...(expiresAt !== undefined ? { expiresAt } : {}),
+    ...(effectiveExpiresAt !== undefined ? { expiresAt: effectiveExpiresAt } : {}),
   };
 }
 
@@ -687,15 +699,17 @@ export function createQoderCredentialAdapter(
       const paths = resolveQoderPaths(region, effective);
       const cacheKey = scopeCacheKey(profileId, paths);
       const signature = desktopCacheSignature(paths);
-      // Priority: desktop app (richer refresh token) then CLI.
+      // Priority: non-expired desktop app then CLI; fall back to CLI if desktop is expired.
       const desktop = await readDesktopAccount(region, effective);
-      if (desktop) {
-        rememberDesktopAccount(cacheKey, signature, desktop);
-        const cred = credentialFromAccount(region, desktop, 'desktop');
-        if (cred) return cred;
+      const desktopCred = desktop ? credentialFromAccount(region, desktop, 'desktop') : null;
+      if (desktop) rememberDesktopAccount(cacheKey, signature, desktop);
+      if (desktopCred && qoderCredentialStatus(desktopCred).loggedIn) {
+        return desktopCred;
       }
       const cli = readCliAccount(region, effective);
-      return cli ? credentialFromAccount(region, cli, 'cli') : null;
+      const cliCred = cli ? credentialFromAccount(region, cli, 'cli') : null;
+      if (cliCred) return cliCred;
+      return desktopCred;
     },
     getCredentialStatus(profileId?: string): CredentialStatus {
       const effective = scopedOpts(profileId);
@@ -745,14 +759,27 @@ export function createQoderCredentialAdapter(
         }
         desktop = undefined;
       }
+      let desktopStatus: CredentialStatus | null = null;
       if (desktop) {
         const cred = credentialFromAccount(region, desktop, 'desktop');
-        if (cred) return qoderCredentialStatus(cred);
+        if (cred) {
+          desktopStatus = qoderCredentialStatus(cred);
+          if (desktopStatus.loggedIn) return desktopStatus;
+        }
       }
       const cli = readCliAccount(region, effective);
       if (cli) {
         const cred = credentialFromAccount(region, cli, 'cli');
-        if (cred) return qoderCredentialStatus(cred);
+        if (cred) {
+          const cliStatus = qoderCredentialStatus(cred);
+          if (cliStatus.loggedIn || !desktopStatus) return cliStatus;
+        }
+      }
+      if (desktopStatus) return desktopStatus;
+      // During async DPAPI warmup (`desktop === undefined`), report `unverified`
+      // instead of falsely marking existing credentials as `invalid`.
+      if (desktop === undefined && anyQoderCredentialFileExists(region, effective)) {
+        return { loggedIn: false, status: 'unverified' };
       }
       if (anyQoderCredentialFileExists(region, effective)) {
         return { loggedIn: false, status: 'invalid' };

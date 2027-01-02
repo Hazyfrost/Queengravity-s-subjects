@@ -86,7 +86,8 @@ export function handleHealthRoutes(ctx: HubRouteContext): boolean {
   }
 
   if (method === 'GET' && pathname === '/_hub/health/report') {
-    const report = buildHubHealthReport(options.store.getState(), options.store.getConfigs());
+    const state = options.store.getState();
+    const report = buildHubHealthReport(state, options.store.getConfigs());
     const providerStats = readTelemetryProviderStats(options);
     sendJson(res, 200, {
       ok: true,
@@ -94,7 +95,35 @@ export function handleHealthRoutes(ctx: HubRouteContext): boolean {
       circuitBreaker: sharedNodeCircuitBreaker.getSnapshot(),
       promptCache: sharedPromptCacheTracker.getSnapshot(),
       ...(providerStats ? { telemetry: { providerStats } } : {}),
+      ...(options.cliAuthKeepalive
+        ? {
+            authHealth: options.cliAuthKeepalive.getAuthHealth(),
+            authAlerts: options.cliAuthKeepalive.getActiveAuthAlerts(),
+          }
+        : {}),
+      concurrencyHealth: {
+        learnedCaps: state.providerConcurrencyCaps ?? {},
+      },
     });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/_hub/providers/cli/reverify') {
+    void (async () => {
+      try {
+        const providerId = url.searchParams.get('providerId') || undefined;
+        const authHealth = options.cliAuthKeepalive
+          ? await options.cliAuthKeepalive.reverify(providerId)
+          : [];
+        const authAlerts = options.cliAuthKeepalive
+          ? options.cliAuthKeepalive.getActiveAuthAlerts()
+          : [];
+        options.broadcastState?.();
+        sendJson(res, 200, { ok: true, authHealth, authAlerts });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+    })();
     return true;
   }
 
@@ -311,6 +340,7 @@ function handleEvents(req: http.IncomingMessage, res: http.ServerResponse, optio
   let unsubState: (() => void) | undefined;
   let unsubSchema: (() => void) | undefined;
   let unsubFlash: (() => void) | undefined;
+  let unsubAuthAlert: (() => void) | undefined;
   let heartbeat: NodeJS.Timeout | undefined;
   let stateTimer: NodeJS.Timeout | undefined;
   let pendingStateSnapshot: HubPublicSnapshot | undefined;
@@ -324,6 +354,7 @@ function handleEvents(req: http.IncomingMessage, res: http.ServerResponse, optio
     stateTimer = undefined;
     pendingStateSnapshot = undefined;
     unsubState?.();
+    unsubAuthAlert?.();
     unsubSchema?.();
     unsubFlash?.();
   };
@@ -392,6 +423,23 @@ function handleEvents(req: http.IncomingMessage, res: http.ServerResponse, optio
 
   write('ready', { ok: true });
   if (closed) return;
+
+  // Hydrate active CLI auth alerts immediately (unthrottled) and subscribe to edge updates.
+  if (options.cliAuthKeepalive) {
+    const activeAlerts = options.cliAuthKeepalive.getActiveAuthAlerts();
+    if (activeAlerts.length > 0) {
+      write('auth_alert', sanitizeZeroBodyPayload({ alerts: activeAlerts, hydrated: true }));
+    }
+    unsubAuthAlert = options.cliAuthKeepalive.onAlert((event) => {
+      write(
+        'auth_alert',
+        sanitizeZeroBodyPayload({
+          event,
+          alerts: options.cliAuthKeepalive?.getActiveAuthAlerts() ?? [],
+        }),
+      );
+    });
+  }
 
   const initialSnapshot = options.store.getPublicSnapshot(options.getDeepseekStats?.());
   writeState(initialSnapshot);

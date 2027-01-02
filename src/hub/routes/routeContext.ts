@@ -630,6 +630,10 @@ export function buildResilienceSnapshot(
   state: HubPublicSnapshot['state'] | undefined,
   providerStats: Record<string, ProviderTelemetryStats> | undefined,
   at: number,
+  authInputs?: {
+    providerCheckins?: HubPublicSnapshot['providerCheckins'];
+    workbuddySources?: HubPublicSnapshot['workbuddySources'];
+  },
 ): HubResilienceSnapshot | undefined {
   try {
     const circuitBreaker = sharedNodeCircuitBreaker.getSnapshot(at);
@@ -643,6 +647,8 @@ export function buildResilienceSnapshot(
       circuitBreaker,
       providerTelemetry: providerStats,
       limiter: sharedAdaptiveRateLimiter,
+      ...(authInputs?.providerCheckins ? { providerCheckins: authInputs.providerCheckins } : {}),
+      ...(authInputs?.workbuddySources ? { workbuddySources: authInputs.workbuddySources } : {}),
       now: at,
     });
     return { circuitBreaker, promptCache, alerts, summary };
@@ -917,7 +923,10 @@ export function enrichSnapshot(
   } catch {
     /* orchestrator summary must not break snapshots */
   }
-  const resilience = buildResilienceSnapshot(enriched.state, telemetrySnapshot?.providerStats, at);
+  const resilience = buildResilienceSnapshot(enriched.state, telemetrySnapshot?.providerStats, at, {
+    providerCheckins: enriched.providerCheckins,
+    workbuddySources: enriched.workbuddySources,
+  });
   return {
     ...enriched,
     compaction,

@@ -386,6 +386,7 @@ class RouterMemoryMiddleware {
             disabledProviders: input.disabledProviders,
             modeLabel: input.modeLabel,
             openCircuits: this.circuit.listOpenOrHalfOpen(nowMs),
+            ...(input.authAlerts ? { authAlerts: input.authAlerts } : {}),
             nowMs,
         });
         (0, routingCard_1.writeRoutingCardCacheAtomic)(this.hubDir, card);

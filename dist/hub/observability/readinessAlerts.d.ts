@@ -3,7 +3,7 @@ import type { NodeCircuitBreakerSnapshot } from '../state/circuitBreaker';
 import type { ProviderTelemetryStats } from '../telemetry';
 import type { AdaptiveRateLimiter } from '../quota/rateLimit';
 export type ReadinessAlertSeverity = 'critical' | 'warn' | 'info';
-export type ReadinessAlertCategory = 'quota' | 'circuit' | 'latency' | 'rate_limit' | 'expiring_free';
+export type ReadinessAlertCategory = 'auth' | 'quota' | 'circuit' | 'latency' | 'rate_limit' | 'expiring_free';
 export interface ReadinessAlert {
     /** Stable, sanitized identifier — safe as a HUD/React list key. */
     id: string;
@@ -41,6 +41,21 @@ export interface ReadinessAlertsInput {
     circuitBreaker?: NodeCircuitBreakerSnapshot | null;
     providerTelemetry?: Record<string, ProviderTelemetryStats> | null;
     limiter?: AdaptiveRateLimiter | null;
+    /** Optional CLI check-in / credential snapshots for proactive logout alerting. */
+    providerCheckins?: Record<string, {
+        providerId: string;
+        accountKey?: string;
+        loggedIn?: boolean;
+        loginStatus?: string;
+    }> | null;
+    /** Optional WorkBuddy source auth states for proactive logout alerting. */
+    workbuddySources?: Record<string, {
+        enabled?: boolean;
+        auth?: {
+            state?: string;
+            lastAuthError?: string;
+        };
+    }> | null;
     /** Injectable clock (ms epoch). Defaults to Date.now(). */
     now?: number;
 }

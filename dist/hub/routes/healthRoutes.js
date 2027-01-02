@@ -39,7 +39,8 @@ function handleHealthRoutes(ctx) {
         return true;
     }
     if (method === 'GET' && pathname === '/_hub/health/report') {
-        const report = (0, autoTune_1.buildHubHealthReport)(options.store.getState(), options.store.getConfigs());
+        const state = options.store.getState();
+        const report = (0, autoTune_1.buildHubHealthReport)(state, options.store.getConfigs());
         const providerStats = readTelemetryProviderStats(options);
         (0, routeContext_1.sendJson)(res, 200, {
             ok: true,
@@ -47,7 +48,35 @@ function handleHealthRoutes(ctx) {
             circuitBreaker: circuitBreaker_1.sharedNodeCircuitBreaker.getSnapshot(),
             promptCache: cacheMetrics_1.sharedPromptCacheTracker.getSnapshot(),
             ...(providerStats ? { telemetry: { providerStats } } : {}),
+            ...(options.cliAuthKeepalive
+                ? {
+                    authHealth: options.cliAuthKeepalive.getAuthHealth(),
+                    authAlerts: options.cliAuthKeepalive.getActiveAuthAlerts(),
+                }
+                : {}),
+            concurrencyHealth: {
+                learnedCaps: state.providerConcurrencyCaps ?? {},
+            },
         });
+        return true;
+    }
+    if (method === 'POST' && pathname === '/_hub/providers/cli/reverify') {
+        void (async () => {
+            try {
+                const providerId = url.searchParams.get('providerId') || undefined;
+                const authHealth = options.cliAuthKeepalive
+                    ? await options.cliAuthKeepalive.reverify(providerId)
+                    : [];
+                const authAlerts = options.cliAuthKeepalive
+                    ? options.cliAuthKeepalive.getActiveAuthAlerts()
+                    : [];
+                options.broadcastState?.();
+                (0, routeContext_1.sendJson)(res, 200, { ok: true, authHealth, authAlerts });
+            }
+            catch (err) {
+                (0, routeContext_1.sendJson)(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+            }
+        })();
         return true;
     }
     if (method === 'GET' && pathname === '/_hub/resilience') {
@@ -243,6 +272,7 @@ function handleEvents(req, res, options) {
     let unsubState;
     let unsubSchema;
     let unsubFlash;
+    let unsubAuthAlert;
     let heartbeat;
     let stateTimer;
     let pendingStateSnapshot;
@@ -258,6 +288,7 @@ function handleEvents(req, res, options) {
         stateTimer = undefined;
         pendingStateSnapshot = undefined;
         unsubState?.();
+        unsubAuthAlert?.();
         unsubSchema?.();
         unsubFlash?.();
     };
@@ -333,6 +364,19 @@ function handleEvents(req, res, options) {
     write('ready', { ok: true });
     if (closed)
         return;
+    // Hydrate active CLI auth alerts immediately (unthrottled) and subscribe to edge updates.
+    if (options.cliAuthKeepalive) {
+        const activeAlerts = options.cliAuthKeepalive.getActiveAuthAlerts();
+        if (activeAlerts.length > 0) {
+            write('auth_alert', (0, contextCompactor_1.sanitizeZeroBodyPayload)({ alerts: activeAlerts, hydrated: true }));
+        }
+        unsubAuthAlert = options.cliAuthKeepalive.onAlert((event) => {
+            write('auth_alert', (0, contextCompactor_1.sanitizeZeroBodyPayload)({
+                event,
+                alerts: options.cliAuthKeepalive?.getActiveAuthAlerts() ?? [],
+            }));
+        });
+    }
     const initialSnapshot = options.store.getPublicSnapshot(options.getDeepseekStats?.());
     writeState(initialSnapshot);
     unsubState = options.store.onStateChange((snapshot) => scheduleState(snapshot));

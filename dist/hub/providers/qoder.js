@@ -292,13 +292,20 @@ function parseQoderAccountRecord(raw) {
         scalarString(obj.userId);
     if (!uid)
         return null;
-    const expiresAt = expiresAtToMs(obj.expiresAt ?? obj.expires_at);
+    const expiresAt = expiresAtToMs(obj.expiresAt ?? obj.expires_at ?? obj.expire_time ?? obj.expireTime);
+    const refreshExpiresAt = expiresAtToMs(obj.refresh_token_expire_time ??
+        obj.refreshTokenExpiresAt ??
+        obj.refresh_expires_at ??
+        obj.refreshExpireTime);
+    const effectiveExpiresAt = refreshToken && refreshExpiresAt !== undefined && (expiresAt === undefined || refreshExpiresAt > expiresAt)
+        ? refreshExpiresAt
+        : expiresAt;
     return {
         uid,
         ...(accessToken ? { accessToken } : {}),
         ...(refreshToken ? { refreshToken } : {}),
         ...(personalToken ? { personalToken } : {}),
-        ...(expiresAt !== undefined ? { expiresAt } : {}),
+        ...(effectiveExpiresAt !== undefined ? { expiresAt: effectiveExpiresAt } : {}),
     };
 }
 /** Decrypt Qt/Electron Chromium `v10` AES-256-GCM blob. Returns UTF-8 plaintext or null. */
@@ -653,16 +660,19 @@ function createQoderCredentialAdapter(region, opts = {}) {
             const paths = resolveQoderPaths(region, effective);
             const cacheKey = scopeCacheKey(profileId, paths);
             const signature = desktopCacheSignature(paths);
-            // Priority: desktop app (richer refresh token) then CLI.
+            // Priority: non-expired desktop app then CLI; fall back to CLI if desktop is expired.
             const desktop = await readDesktopAccount(region, effective);
-            if (desktop) {
+            const desktopCred = desktop ? credentialFromAccount(region, desktop, 'desktop') : null;
+            if (desktop)
                 rememberDesktopAccount(cacheKey, signature, desktop);
-                const cred = credentialFromAccount(region, desktop, 'desktop');
-                if (cred)
-                    return cred;
+            if (desktopCred && qoderCredentialStatus(desktopCred).loggedIn) {
+                return desktopCred;
             }
             const cli = readCliAccount(region, effective);
-            return cli ? credentialFromAccount(region, cli, 'cli') : null;
+            const cliCred = cli ? credentialFromAccount(region, cli, 'cli') : null;
+            if (cliCred)
+                return cliCred;
+            return desktopCred;
         },
         getCredentialStatus(profileId) {
             const effective = scopedOpts(profileId);
@@ -720,16 +730,30 @@ function createQoderCredentialAdapter(region, opts = {}) {
                 }
                 desktop = undefined;
             }
+            let desktopStatus = null;
             if (desktop) {
                 const cred = credentialFromAccount(region, desktop, 'desktop');
-                if (cred)
-                    return qoderCredentialStatus(cred);
+                if (cred) {
+                    desktopStatus = qoderCredentialStatus(cred);
+                    if (desktopStatus.loggedIn)
+                        return desktopStatus;
+                }
             }
             const cli = readCliAccount(region, effective);
             if (cli) {
                 const cred = credentialFromAccount(region, cli, 'cli');
-                if (cred)
-                    return qoderCredentialStatus(cred);
+                if (cred) {
+                    const cliStatus = qoderCredentialStatus(cred);
+                    if (cliStatus.loggedIn || !desktopStatus)
+                        return cliStatus;
+                }
+            }
+            if (desktopStatus)
+                return desktopStatus;
+            // During async DPAPI warmup (`desktop === undefined`), report `unverified`
+            // instead of falsely marking existing credentials as `invalid`.
+            if (desktop === undefined && anyQoderCredentialFileExists(region, effective)) {
+                return { loggedIn: false, status: 'unverified' };
             }
             if (anyQoderCredentialFileExists(region, effective)) {
                 return { loggedIn: false, status: 'invalid' };

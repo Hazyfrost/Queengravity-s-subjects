@@ -14,7 +14,7 @@ import type { SubagentTelemetry } from './telemetry';
 import { WorkspaceLock, WorkbuddyProfileLock, PathWriteLock, type BusyChannelInfo } from './workspaceLock';
 import type { ProviderAccountStore } from './providers/accounts';
 import { type ContextCompactionConfig, type ContextMessage, type SemanticSummarizer } from './contextCompactor';
-import { DemiurgeAdmissionTracker, type DemiurgeAdmissionDecision, type DemiurgeCircuitSnapshot, type DemiurgeMetrics } from './execution/admissionTracker';
+import { DemiurgeAdmissionTracker, type DemiurgeAdmissionDecision, type DemiurgeCircuitSnapshot, type DemiurgeMetrics, type DynamicConcurrencyBudgetSnapshot } from './execution/admissionTracker';
 export { TaskManagerError, computeExponentialCooldownSec } from './execution/fallbackGuard';
 export { DemiurgeAdmissionTracker, type DemiurgeMetrics, type DemiurgeCircuitSnapshot, type DemiurgeAdmissionTrackerOptions, type DemiurgeAdmissionDecision, } from './execution/admissionTracker';
 export interface DeepseekUsageEvent {
@@ -66,6 +66,7 @@ export interface TaskManagerOptions {
     demiurgeScheduler?: DemiurgeAdmissionTracker;
     maxConcurrentTasks?: number;
     maxConcurrentPerSession?: number;
+    dynamicMaxConcurrent?: () => DynamicConcurrencyBudgetSnapshot | number;
     /** Closed-loop SQLite telemetry, EMA/Bandit weighting, L2 circuit, and context budget guard. */
     routerMemory?: RouterMemoryMiddleware;
 }

@@ -47,7 +47,7 @@ exports.openRouterMemoryDb = openRouterMemoryDb;
 const fs = __importStar(require("node:fs"));
 const path = __importStar(require("node:path"));
 exports.ROUTER_MEMORY_DB_FILENAME = 'router-memory.sqlite';
-exports.CURRENT_SCHEMA_VERSION = 1;
+exports.CURRENT_SCHEMA_VERSION = 2;
 const SCHEMA_V1_DDL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version       INTEGER PRIMARY KEY,
@@ -204,11 +204,45 @@ function isNodeSqliteAvailable() {
 }
 function runMigrations(db, nowMs = Date.now()) {
     db.exec(SCHEMA_V1_DDL);
-    const row = db
+    const rowV1 = db
+        .prepare('SELECT version FROM schema_migrations WHERE version = ?')
+        .get(1);
+    if (!rowV1) {
+        db.prepare('INSERT INTO schema_migrations (version, applied_at_ms, description) VALUES (?, ?, ?)').run(1, nowMs, 'Initial router memory telemetry, EMA profiles, pitfalls, L2 circuits, and routing decisions schema');
+    }
+    // Schema v2: AIMD provider concurrency memory & concurrency error event log.
+    db.exec(`
+CREATE TABLE IF NOT EXISTS provider_concurrency_memory (
+  scope_key            TEXT PRIMARY KEY,
+  provider_id          TEXT NOT NULL,
+  max_concurrency      INTEGER NOT NULL,
+  pre_probe_cap        INTEGER,
+  state                TEXT NOT NULL DEFAULT 'steady',
+  probe_interval_ms    INTEGER NOT NULL DEFAULT 60000,
+  next_probe_at_ms     INTEGER,
+  saturated_successes  INTEGER NOT NULL DEFAULT 0,
+  last_reduced_at_ms   INTEGER,
+  config_fingerprint   TEXT,
+  updated_at_ms        INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS concurrency_error_events (
+  id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope_key            TEXT NOT NULL,
+  provider_id          TEXT NOT NULL,
+  kind                 TEXT NOT NULL,
+  in_flight_at_acquire INTEGER NOT NULL DEFAULT 1,
+  created_at_ms        INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_conc_events_scope_time
+  ON concurrency_error_events (scope_key, created_at_ms DESC);
+`);
+    const rowV2 = db
         .prepare('SELECT version FROM schema_migrations WHERE version = ?')
         .get(exports.CURRENT_SCHEMA_VERSION);
-    if (!row) {
-        db.prepare('INSERT INTO schema_migrations (version, applied_at_ms, description) VALUES (?, ?, ?)').run(exports.CURRENT_SCHEMA_VERSION, nowMs, 'Initial router memory telemetry, EMA profiles, pitfalls, L2 circuits, and routing decisions schema');
+    if (!rowV2) {
+        db.prepare('INSERT INTO schema_migrations (version, applied_at_ms, description) VALUES (?, ?, ?)').run(exports.CURRENT_SCHEMA_VERSION, nowMs, 'AIMD provider concurrency memory and concurrency error event log');
     }
 }
 /**

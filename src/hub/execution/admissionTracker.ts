@@ -25,9 +25,17 @@ export interface DemiurgeCircuitSnapshot {
   failureRate: number;
 }
 
+export interface DynamicConcurrencyBudgetSnapshot {
+  globalCap: number;
+  globalFree?: number;
+  routableProviders?: number;
+}
+
 export interface DemiurgeAdmissionTrackerOptions {
   maxConcurrent?: number;
   maxPerSession?: number;
+  /** Optional dynamic provider-scaled concurrency budget (overrides static 4/2). */
+  dynamicMaxConcurrent?: () => DynamicConcurrencyBudgetSnapshot | number;
   circuitOpenMs?: number;
   failureWindowMs?: number;
   now?: () => number;
@@ -35,7 +43,12 @@ export interface DemiurgeAdmissionTrackerOptions {
 
 export type DemiurgeAdmissionDecision =
   | { ok: true }
-  | { ok: false; code: 'HUB_SATURATED' | 'SESSION_CIRCUIT_OPEN'; status: 503; details: Record<string, unknown> };
+  | {
+      ok: false;
+      code: 'HUB_SATURATED' | 'SESSION_CIRCUIT_OPEN' | 'NO_ELIGIBLE_PROVIDER';
+      status: 503;
+      details: Record<string, unknown>;
+    };
 
 interface DemiurgeSessionState {
   consecutive: number;
@@ -50,6 +63,7 @@ interface DemiurgeSessionState {
 export class DemiurgeAdmissionTracker {
   private readonly maxConcurrent: number;
   private readonly maxPerSession: number;
+  private readonly dynamicMaxConcurrent?: () => DynamicConcurrencyBudgetSnapshot | number;
   private readonly circuitOpenMs: number;
   private readonly failureWindowMs: number;
   private readonly now: () => number;
@@ -59,6 +73,7 @@ export class DemiurgeAdmissionTracker {
   constructor(options: DemiurgeAdmissionTrackerOptions = {}) {
     this.maxConcurrent = Math.max(1, Math.floor(options.maxConcurrent ?? 4));
     this.maxPerSession = Math.max(1, Math.floor(options.maxPerSession ?? 2));
+    this.dynamicMaxConcurrent = options.dynamicMaxConcurrent;
     this.circuitOpenMs = Math.max(1000, Math.floor(options.circuitOpenMs ?? 90_000));
     this.failureWindowMs = Math.max(1000, Math.floor(options.failureWindowMs ?? 900_000));
     this.now = options.now ?? (() => Date.now());
@@ -145,6 +160,65 @@ export class DemiurgeAdmissionTracker {
       }
     }
     const sessionActive = this.active.get(sessionId)?.size ?? 0;
+    if (this.dynamicMaxConcurrent) {
+      const rawDyn = this.dynamicMaxConcurrent();
+      const dyn: DynamicConcurrencyBudgetSnapshot =
+        typeof rawDyn === 'number'
+          ? { globalCap: rawDyn }
+          : rawDyn;
+      const globalCap = Math.max(0, Math.min(64, Math.floor(Number(dyn.globalCap) || 0)));
+      const routableProviders =
+        typeof dyn.routableProviders === 'number' ? Math.max(0, Math.floor(dyn.routableProviders)) : undefined;
+      if (globalCap === 0 || routableProviders === 0) {
+        return {
+          ok: false,
+          code: 'NO_ELIGIBLE_PROVIDER',
+          status: 503,
+          details: {
+            retryAfterMs: 5000,
+            busyChannels,
+            activeTasks: totalActive,
+            activeSessions,
+            globalCap: 0,
+            routableProviders: 0,
+            suggestedAction: 'check_providers_or_solo',
+          },
+        };
+      }
+      // Overhang-safe globalFree: clamp to provider-level free budget when supplied.
+      const naiveFree = Math.max(0, globalCap - totalActive);
+      const globalFree =
+        typeof dyn.globalFree === 'number' && Number.isFinite(dyn.globalFree)
+          ? Math.min(naiveFree, Math.max(0, Math.floor(dyn.globalFree)))
+          : naiveFree;
+      const effectiveSessions = sessionActive > 0 ? activeSessions : activeSessions + 1;
+      const fairCap =
+        effectiveSessions <= 1
+          ? globalCap
+          : Math.max(1, Math.ceil(globalCap / effectiveSessions));
+      // Work-conserving borrow: allow exceeding fairCap when >= 2 global slots remain free.
+      const canBorrow = globalFree >= 2;
+      if (globalFree <= 0 || (sessionActive >= fairCap && !canBorrow)) {
+        return {
+          ok: false,
+          code: 'HUB_SATURATED',
+          status: 503,
+          details: {
+            retryAfterMs: 5000,
+            busyChannels,
+            activeTasks: totalActive,
+            activeSessions,
+            sessionActive,
+            sessionCap: fairCap,
+            globalCap,
+            globalFree,
+            suggestedAction: 'solo_or_wait',
+          },
+        };
+      }
+      return { ok: true };
+    }
+
     const freeSlots = Math.max(0, this.maxConcurrent - totalActive);
     const fairCap = Math.max(
       1,

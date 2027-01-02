@@ -109,6 +109,7 @@ import {
   type DemiurgeAdmissionDecision,
   type DemiurgeCircuitSnapshot,
   type DemiurgeMetrics,
+  type DynamicConcurrencyBudgetSnapshot,
 } from './execution/admissionTracker';
 import {
   getWorkbuddyRoutingModels,
@@ -179,6 +180,7 @@ export interface TaskManagerOptions {
   demiurgeScheduler?: DemiurgeAdmissionTracker;
   maxConcurrentTasks?: number;
   maxConcurrentPerSession?: number;
+  dynamicMaxConcurrent?: () => DynamicConcurrencyBudgetSnapshot | number;
   /** Closed-loop SQLite telemetry, EMA/Bandit weighting, L2 circuit, and context budget guard. */
   routerMemory?: RouterMemoryMiddleware;
 }
@@ -346,6 +348,7 @@ export class TaskManager {
         ...(options.now ? { now: options.now } : {}),
         ...(options.maxConcurrentTasks !== undefined ? { maxConcurrent: options.maxConcurrentTasks } : {}),
         ...(options.maxConcurrentPerSession !== undefined ? { maxPerSession: options.maxConcurrentPerSession } : {}),
+        ...(options.dynamicMaxConcurrent ? { dynamicMaxConcurrent: options.dynamicMaxConcurrent } : {}),
       });
     this.providerAccounts = options.providerAccounts;
     this.resolveDeps = options.resolveDeps ?? {};

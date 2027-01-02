@@ -12455,6 +12455,7 @@ exports.renderTraeWorkerPanel = renderTraeWorkerPanel;
 exports.renderSwarmCard = renderSwarmCard;
 exports.renderSwarmModal = renderSwarmModal;
 exports.renderOverviewResilienceBadge = renderOverviewResilienceBadge;
+exports.renderOverviewAuthAlertBanner = renderOverviewAuthAlertBanner;
 exports.renderOverviewPanel = renderOverviewPanel;
 exports.renderFreeAuthModal = renderFreeAuthModal;
 exports.renderProviderContextMenu = renderProviderContextMenu;
@@ -14753,6 +14754,23 @@ function renderOverviewResilienceBadge(deps) {
     };
     return (0, resilienceBadge_1.renderResilienceBadgeHtml)((0, resilienceBadge_1.buildResilienceBadgeViewModel)(input));
 }
+function renderOverviewAuthAlertBanner(deps) {
+    const snapshot = deps?.snapshot;
+    const allAlerts = snapshot?.resilience?.alerts ?? snapshot?.readinessAlerts ?? [];
+    const authAlerts = allAlerts.filter((a) => a && a.category === 'auth');
+    if (authAlerts.length === 0)
+        return '';
+    const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const providers = authAlerts
+        .map((a) => esc(String(a.providerId || a.title || 'CLI')))
+        .join(', ');
+    return (`<div class="agy-hub-auth-alert-banner" data-agy-hub-card="auth-alert-banner" ` +
+        `style="margin-bottom:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(239,68,68,0.55);background:rgba(239,68,68,0.12);color:#fecaca;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;">` +
+        `<span><strong>CLI 登录已失效 (${authAlerts.length}):</strong> ${providers} 需重新登录</span>` +
+        `<button type="button" data-agy-hub-action="reverify-cli-auth" ` +
+        `style="padding:3px 8px;border-radius:6px;border:1px solid rgba(248,113,113,0.6);background:rgba(239,68,68,0.22);color:#fff;cursor:pointer;font-size:11px;white-space:nowrap;">重新检测</button>` +
+        `</div>`);
+}
 function renderOverviewPanel(deps) {
     const activities = deps.snapshot?.activeSubagents || [];
     const drawer = deps.taskDrawerHtml !== undefined
@@ -14761,6 +14779,7 @@ function renderOverviewPanel(deps) {
             ? (0, taskDrawer_1.renderTaskDrawer)(deps.snapshot, deps.now)
             : '';
     return (`<div class="agy-hub-overview" data-agy-hub-card="overview">` +
+        renderOverviewAuthAlertBanner(deps) +
         renderAnomalies(activities) +
         renderOverviewResilienceBadge(deps) +
         renderArchitectureBar(deps) +
@@ -16773,6 +16792,12 @@ function renderAgyOfficialCard(deps) {
     const stopBanner = emergencyStop
         ? `<div class="agy-hub-banner agy-hub-banner--warn"><span>Emergency Stop active — calls paused.</span><button type="button" class="agy-hub-btn agy-hub-btn--xs" data-agy-hub-control="agy-official-clear-emergency-stop">Resume</button></div>`
         : '';
+    const parity = agyState?.accountParity;
+    const parityBanner = parity
+        ? parity.locked || !parity.ok
+            ? `<div class="agy-hub-banner agy-hub-banner--warn"><span>Account Parity: <code>${(0, types_1.esc)(parity.lockedReason || parity.lastCheck?.code || 'UNVERIFIED')}</code> — fail-closed, CLI calls blocked.${parity.lastVerifiedAccountMasked ? ` Last verified: <code>${(0, types_1.esc)(parity.lastVerifiedAccountMasked)}</code>.` : ''}</span></div>`
+            : `<div class="agy-hub-banner agy-hub-banner--readonly" style="margin:8px 0;"><span>Account Parity: <code>PARITY_OK</code>${parity.lastVerifiedAccountMasked ? ` · App = CLI <code>${(0, types_1.esc)(parity.lastVerifiedAccountMasked)}</code>` : ''}</span></div>`
+        : '';
     const pinBtn = `<button type="button" class="agy-hub-btn agy-hub-btn--sm${pinned ? ' agy-hub-active' : ''}" data-agy-hub-control="pin" data-agy-hub-value="agy_official" aria-pressed="${pinned ? 'true' : 'false'}">${pinned ? 'Pinned' : 'Pin'}</button>`;
     return (`<div class="agy-hub-panel-head">` +
         `<div class="agy-hub-provider-title-row">` +
@@ -16782,7 +16807,7 @@ function renderAgyOfficialCard(deps) {
         `<div class="agy-hub-provider-type-row"><span class="agy-hub-cat-pill agy-hub-cat-pill--native">Native</span>` +
         `<span class="agy-hub-panel-sub">Official native path · Zero token extraction</span>` +
         `<span class="agy-hub-head-spacer"></span>${pinBtn}</div></div>` +
-        `<div class="agy-hub-panel-body agy-hub-card-stack">${grantBanner}${stopBanner}` +
+        `<div class="agy-hub-panel-body agy-hub-card-stack">${grantBanner}${stopBanner}${parityBanner}` +
         `<div class="agy-hub-card agy-hub-native-hero${active ? ' agy-hub-native-hero--active' : ''}">` +
         `<div class="agy-hub-row"><span>${active ? '<span class="agy-hub-dot-live" aria-hidden="true"></span>' : ''}<strong>Low-End Official Proxy</strong></span>` +
         `<button type="button" class="agy-hub-btn agy-hub-btn--sm${active ? ' agy-hub-btn--active-red' : ''}" data-agy-hub-control="agy-official-toggle" data-agy-hub-value="${enabled ? 'false' : 'true'}" aria-pressed="${enabled ? 'true' : 'false'}">${active ? 'ON · Active (Click to Disable)' : 'OFF · Click to Enable'}</button></div>` +

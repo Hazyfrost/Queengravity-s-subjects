@@ -163,6 +163,14 @@ async function runApiCandidate(ctx) {
     let candidateBaseline;
     let lastLimiterKey;
     const attemptStartedAt = ctx.now();
+    const normPidForAcquire = freshProvider.id.trim().toLowerCase();
+    // Stamp in-flight count at acquire time (ONLY actively running tasks, never queued)
+    // so AIMD decrease & saturation-recovery counters are immune to completion-time races.
+    const inFlightAtAcquire = Math.max(1, (freshState.tasks ?? []).filter((t) => t &&
+        t.status === 'running' &&
+        String(t.provider || '').trim().toLowerCase() === normPidForAcquire).length);
+    const learnedCapAtAcquire = ctx.store.getLearnedMaxConcurrency?.(freshProvider.id);
+    const wasSaturatedAtAcquire = typeof learnedCapAtAcquire === 'number' && inFlightAtAcquire >= learnedCapAtAcquire;
     // Cross-provider context handoff: reuse a prior provider's deterministic
     // handoff (when present) so this candidate resumes seamlessly, and key new
     // handoffs by the session id (falling back to a per-task key).
@@ -406,7 +414,9 @@ async function runApiCandidate(ctx) {
             endedAt: (0, fallbackGuard_1.iso)(ctx.now()),
         });
         try {
-            ctx.store.recordProviderConcurrencySuccess?.(freshProvider.id);
+            ctx.store.recordProviderConcurrencySuccess?.(freshProvider.id, {
+                wasSaturated: wasSaturatedAtAcquire,
+            });
         }
         catch {
             /* best-effort concurrency memory update */
@@ -455,26 +465,22 @@ async function runApiCandidate(ctx) {
             });
         }
         const { kind, retryAfterSec } = (0, fallbackGuard_1.classifyFallbackError)(error);
+        const errMsg = error instanceof Error ? error.message : String(error ?? '');
+        const isOverloaded503 = (kind === '503' || status === 503 || status === 529) &&
+            /overload|concurr|capacity|busy|too many/i.test(errMsg);
         const concurrencySensitiveError = kind === '429' ||
             kind === 'rate_limit' ||
-            kind === '5xx' ||
-            kind === 'timeout' ||
-            kind === 'busy';
-        if (concurrencySensitiveError) {
-            const normPid = freshProvider.id.trim().toLowerCase();
-            const activeForProvider = (freshState.tasks ?? []).filter((t) => t &&
-                (t.status === 'running' || t.status === 'queued') &&
-                String(t.provider || '').trim().toLowerCase() === normPid).length;
-            if (activeForProvider > 1) {
-                try {
-                    const reducedCap = ctx.store.recordProviderConcurrencyError?.(freshProvider.id, activeForProvider, kind);
-                    if (reducedCap !== undefined) {
-                        ctx.log(task.taskId, `concurrency_memory: reduced ${freshProvider.id} maxConcurrency to ${reducedCap} (inFlight=${activeForProvider}, kind=${kind})`);
-                    }
+            kind === 'busy' ||
+            isOverloaded503;
+        if (concurrencySensitiveError && inFlightAtAcquire >= 2) {
+            try {
+                const reducedCap = ctx.store.recordProviderConcurrencyError?.(freshProvider.id, inFlightAtAcquire, kind, { debounceWindowMs: 10000 });
+                if (reducedCap !== undefined) {
+                    ctx.log(task.taskId, `concurrency_memory: reduced ${freshProvider.id} maxConcurrency to ${reducedCap} (inFlightAtAcquire=${inFlightAtAcquire}, kind=${kind})`);
                 }
-                catch {
-                    /* best-effort concurrency memory update */
-                }
+            }
+            catch {
+                /* best-effort concurrency memory update */
             }
         }
         if (kind === 'context') {

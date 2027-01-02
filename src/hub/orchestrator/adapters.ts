@@ -601,14 +601,15 @@ function providerCooldownFor(
   state: HubState,
   providerIds: string[],
   now: number,
+  options?: { modelIds?: string[]; accountKeys?: string[] },
 ): { state: 'COOLDOWN_429' | 'EXHAUSTED'; until: number; code: string } | null {
   const cooldowns = state.cooldowns ?? {};
-  for (const [key, entry] of Object.entries(cooldowns)) {
-    if (!entry || typeof entry.until !== 'string') continue;
-    const matched = providerIds.some((pid) => pid && (key === pid || key.startsWith(`${pid}:`)));
-    if (!matched) continue;
+  let bestProv: { state: 'COOLDOWN_429' | 'EXHAUSTED'; until: number; code: string } | null = null;
+  const activeEntry = (key: string): { state: 'COOLDOWN_429' | 'EXHAUSTED'; until: number; code: string } | null => {
+    const entry = cooldowns[key];
+    if (!entry || typeof entry.until !== 'string') return null;
     const until = Date.parse(entry.until);
-    if (!Number.isFinite(until) || until <= now) continue;
+    if (!Number.isFinite(until) || until <= now) return null;
     const reason = String(entry.reason ?? '');
     const exhausted = /\b402\b|quota|insufficient|balance|credit/i.test(reason);
     return {
@@ -616,8 +617,58 @@ function providerCooldownFor(
       until,
       code: exhausted ? 'QUOTA_EXHAUSTED' : reason || 'COOLDOWN',
     };
+  };
+
+  for (const pid of providerIds) {
+    if (!pid) continue;
+    // Only exact provider-wide keys (`pid`, `${pid}:*`, `prov:${pid}`) poison the whole provider.
+    // Single-model (`${pid}:${modelId}`) or single-key (`${pid}:key:${slotId}`) cooldowns MUST NOT.
+    for (const candidateKey of [pid, `${pid}:*`, `prov:${pid}`]) {
+      const hit = activeEntry(candidateKey);
+      if (hit && (!bestProv || hit.until > bestProv.until)) {
+        bestProv = hit;
+      }
+    }
+    // All-models-cooled check (strictly guarded by length > 0; unblocks at min(expiresAt)).
+    const modelIds = (options?.modelIds ?? []).filter(Boolean);
+    if (modelIds.length > 0) {
+      let allModelsCooled = true;
+      let earliestModel: { state: 'COOLDOWN_429' | 'EXHAUSTED'; until: number; code: string } | null = null;
+      for (const mid of modelIds) {
+        const hit = activeEntry(`model:${pid}:${mid}`) ?? activeEntry(`${pid}:${mid}`);
+        if (!hit) {
+          allModelsCooled = false;
+          break;
+        }
+        if (!earliestModel || hit.until < earliestModel.until) {
+          earliestModel = hit;
+        }
+      }
+      if (allModelsCooled && earliestModel && (!bestProv || earliestModel.until > bestProv.until)) {
+        bestProv = earliestModel;
+      }
+    }
+    // All-accounts-cooled check (strictly guarded by length > 0; unblocks at min(expiresAt)).
+    const accountKeys = (options?.accountKeys ?? []).filter(Boolean);
+    if (accountKeys.length > 0) {
+      let allAccountsCooled = true;
+      let earliestAcct: { state: 'COOLDOWN_429' | 'EXHAUSTED'; until: number; code: string } | null = null;
+      for (const acct of accountKeys) {
+        const hit = activeEntry(`acct:${pid}:${acct}`) ?? activeEntry(`${pid}:${acct}`);
+        if (!hit) {
+          allAccountsCooled = false;
+          break;
+        }
+        if (!earliestAcct || hit.until < earliestAcct.until) {
+          earliestAcct = hit;
+        }
+      }
+      if (allAccountsCooled && earliestAcct && (!bestProv || earliestAcct.until > bestProv.until)) {
+        bestProv = earliestAcct;
+      }
+    }
   }
-  return null;
+  return bestProv;
 }
 
 function isDeepseekProvider(provider: ProviderConfig): boolean {
@@ -999,7 +1050,7 @@ export function buildOrchestratorWorkerSlots(options: BuildWorkerSlotsOptions): 
   } catch {
     candidates = [];
   }
-  const maxConcurrency = Math.max(1, Math.floor(options.defaultMaxConcurrency ?? 1));
+  const maxConcurrency = Math.max(1, Math.floor(options.defaultMaxConcurrency ?? 4));
   const seen = new Set<string>();
   const slots: WorkerSlot[] = [];
   let rankIndex = 0;

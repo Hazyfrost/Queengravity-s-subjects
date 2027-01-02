@@ -68,7 +68,7 @@ export function evaluateProviderReadiness(input: {
   if (normId === 'agy_official' || provider.driver === 'agy_official_native') {
     return block(
       'escalation_only',
-      'Agy Official is native-only: low-end official models (flash_lite/flash) require manual HUD toggle ON; high-end read-only advisor (pro) unlocks on user verbal auth or loop deadlock via request_agy_official_advisory + invoke_subagent(TypeName="research", Model="pro")',
+      'Agy Official is native-only: low-end official models (flash_lite/flash) require manual HUD toggle ON; high-end read-only advisor unlocks on user verbal auth or loop deadlock via request_agy_official_advisory (runs read-only agy CLI --mode plan --no-server --model <resolvedModel> when agy CLI & account parity pass; native invoke_subagent fallback only if agy CLI is absent)',
     );
   }
 

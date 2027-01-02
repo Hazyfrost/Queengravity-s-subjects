@@ -36,11 +36,12 @@ exports.READINESS_SEVERITY_RANK = {
     info: 2,
 };
 const CATEGORY_RANK = {
-    quota: 0,
-    circuit: 1,
-    rate_limit: 2,
-    latency: 3,
-    expiring_free: 4,
+    auth: 0,
+    quota: 1,
+    circuit: 2,
+    rate_limit: 3,
+    latency: 4,
+    expiring_free: 5,
 };
 function clamp01(value) {
     if (!Number.isFinite(value))
@@ -403,6 +404,50 @@ function evaluateReadinessAlerts(input = {}) {
                     'ms).',
                 suggestedAction: 'Prefer a faster node for latency-sensitive tasks.',
             });
+        }
+    }
+    // 6. Proactive CLI logout / expired-credential alerts (zero false positives:
+    //    skip disabled providers, DPAPI `unverified` warmup, and transient states).
+    if (input.providerCheckins && typeof input.providerCheckins === 'object') {
+        for (const [rawKey, rec] of Object.entries(input.providerCheckins)) {
+            if (!rec || typeof rec !== 'object')
+                continue;
+            const providerId = sanitizeLabel(rec.providerId || rawKey);
+            if (!providerId || disabledIds.has(normalizeId(providerId)))
+                continue;
+            const status = String(rec.loginStatus ?? '').trim().toLowerCase();
+            if (rec.loggedIn !== true && (status === 'expired' || status === 'invalid')) {
+                push({
+                    id: 'auth:' + providerId + ':' + status,
+                    severity: 'critical',
+                    category: 'auth',
+                    providerId,
+                    title: 'CLI login expired',
+                    detail: providerId + ' CLI credentials are ' + status + ' and require re-login.',
+                    suggestedAction: 'Re-login ' + providerId + ' in Subject Harness HUD.',
+                });
+            }
+        }
+    }
+    if (input.workbuddySources && typeof input.workbuddySources === 'object') {
+        for (const [rawSourceId, src] of Object.entries(input.workbuddySources)) {
+            if (!src || typeof src !== 'object' || src.enabled === false)
+                continue;
+            const providerId = sanitizeLabel(rawSourceId);
+            if (!providerId || disabledIds.has(normalizeId(providerId)))
+                continue;
+            const authState = String(src.auth?.state ?? '').trim().toLowerCase();
+            if (authState === 'auth_expired' || authState === 'account_restricted') {
+                push({
+                    id: 'auth:' + providerId + ':' + authState,
+                    severity: 'critical',
+                    category: 'auth',
+                    providerId,
+                    title: authState === 'account_restricted' ? 'CLI account restricted' : 'CLI login expired',
+                    detail: providerId + ' reported ' + authState + ' and requires attention.',
+                    suggestedAction: 'Re-login ' + providerId + ' in Subject Harness HUD.',
+                });
+            }
         }
     }
     alerts.sort((left, right) => {

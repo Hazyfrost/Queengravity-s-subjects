@@ -32,6 +32,13 @@ export interface ProviderAccountStoreOptions {
 }
 /** Private on-disk profile directory for one provider account. */
 export declare function getProfileDir(hubDir: string, providerId: ProviderId, accountId: string): string;
+/**
+ * Authoritative profile directory resolver shared across execution, check-in,
+ * snapshot projection, and keepalive. For `default`, returns the isolated
+ * `<hubDir>/profiles/<providerId>/default` dir when present on disk so all
+ * subsystems read the same credentials instead of split-braining with host dirs.
+ */
+export declare function resolveAuthoritativeProfileDir(hubDir: string | undefined, providerId: ProviderId, accountId?: string): string | undefined;
 /** Parse a canonical account key (`family:region:accountId`), with `intl` -> `global`. */
 export declare function parseProviderAccountKey(raw: unknown): {
     family: ProviderFamily;

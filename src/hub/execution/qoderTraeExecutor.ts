@@ -319,7 +319,9 @@ export async function runQoderTraeCandidate(
       nodeKey,
       effectiveKind,
       modelUnavailable ? MODEL_QUARANTINE_COOLDOWN_SEC : authFailover ? 3600 : undefined,
-      authFailover ? freshProvider.id : undefined,
+      // Scope AUTH_REQUIRED cooldown to the failing account/nodeKey so other healthy
+      // isolated accounts under the same provider remain routable.
+      undefined,
     );
     ctx.log(task.taskId, `cooldown: ${nodeKey} (${effectiveKind}, ${cooldownSec}s, streak=${consecutiveFailures})`);
     ctx.telemetry?.updateActivity(ctx.activityId, { retryIncrement: 1 });

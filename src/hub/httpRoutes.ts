@@ -55,6 +55,7 @@ export interface HubRoutesOptions {
   workbuddyAuth?: WorkbuddyAuthService;
   checkinScheduler?: WorkbuddyCheckinScheduler;
   providerCheckinScheduler?: ProviderCheckinScheduler;
+  cliAuthKeepalive?: import('./providers/cliAuthKeepalive').CliAuthKeepaliveService;
   providerRegistry?: ProviderRegistry;
   openExternal?: (url: string) => Promise<boolean> | boolean;
   hubDir?: string;

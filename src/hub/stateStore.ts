@@ -1099,41 +1099,93 @@ export class HubStateStore {
   }
 
   /**
-   * Record a concurrency-induced error for a provider and lower the learned cap by one step.
-   * Never raises an existing cap and never drops below 1. Returns the new cap.
+   * Record a concurrency-induced error for a provider using AIMD memory.
+   * - Requires `currentConcurrency >= 2` (single-flight RPM 429s never shrink AIMD cap).
+   * - Optional `debounceWindowMs` collapses burst 429s into a single reduction.
+   * - When in `probing` state, rolls back cleanly to `preProbeCap` (no double penalty)
+   *   and exponentially backs off the probe interval (60s -> 30m).
    */
   recordProviderConcurrencyError(
     providerId: string,
     currentConcurrency: number,
     reason?: string,
+    options?: { debounceWindowMs?: number },
   ): number {
     const key = normalizeProviderKey(providerId);
     const observedRaw = typeof currentConcurrency === 'number' && Number.isFinite(currentConcurrency)
       ? Math.floor(currentConcurrency)
       : 1;
     const observed = Math.max(1, observedRaw);
+    const existingRec = key ? this.state.providerConcurrencyCaps?.[key] : undefined;
     const existing = key ? this.getLearnedMaxConcurrency(key) : undefined;
-    const nextCap = Math.max(1, Math.min(existing ?? observed, observed) - 1);
+    // Carbon invariant: single-flight (inFlight <= 1) RPM 429s must NOT shrink AIMD cap.
+    if (observed <= 1) {
+      return existing ?? 1;
+    }
+    const now = this.now();
+    const debounceWindowMs = Math.max(0, Math.floor(options?.debounceWindowMs ?? 0));
+    if (
+      debounceWindowMs > 0 &&
+      existingRec &&
+      typeof existingRec.lastDebounceAt === 'number' &&
+      now - existingRec.lastDebounceAt < debounceWindowMs
+    ) {
+      return existing ?? Math.max(1, observed - 1);
+    }
+
+    const prevInterval =
+      typeof existingRec?.probeIntervalMs === 'number' && Number.isFinite(existingRec.probeIntervalMs)
+        ? Math.max(60_000, existingRec.probeIntervalMs)
+        : 60_000;
+
+    let nextCap: number;
+    let nextProbeIntervalMs = prevInterval;
+    if (existingRec?.state === 'probing' && typeof existingRec.preProbeCap === 'number') {
+      // Probe failure: roll back to preProbeCap without double multiplicative penalty.
+      nextCap = Math.max(1, Math.floor(existingRec.preProbeCap));
+      nextProbeIntervalMs = Math.min(1_800_000, prevInterval * 2);
+    } else {
+      nextCap = Math.max(1, Math.min(existing ?? observed, observed) - 1);
+      if (existingRec?.state === 'backed_off') {
+        nextProbeIntervalMs = Math.min(1_800_000, Math.floor(prevInterval * 1.5));
+      }
+    }
     if (!key) return nextCap;
-    const lastReducedAt = this.now();
     const trimmedReason = reason ? String(reason).slice(0, 120) : '';
     this.commit((draft) => {
       if (!draft.providerConcurrencyCaps) draft.providerConcurrencyCaps = {};
       draft.providerConcurrencyCaps[key] = {
         maxConcurrency: nextCap,
-        lastReducedAt,
+        lastReducedAt: now,
+        lastDebounceAt: now,
         ...(trimmedReason ? { reason: trimmedReason } : {}),
         consecutiveSuccesses: 0,
+        saturatedSuccesses: 0,
+        state: 'backed_off',
+        nextProbeAt: now + nextProbeIntervalMs,
+        probeIntervalMs: nextProbeIntervalMs,
       };
     });
     return nextCap;
   }
 
-  /** Record a successful run at the learned concurrency cap (resets the reduction streak counter upward). */
-  recordProviderConcurrencySuccess(providerId: string): void {
+  /**
+   * Record a successful run and advance AIMD recovery (`backed_off -> probing -> steady`).
+   * Uses acquire-time `wasSaturated` stamping (or 60m error-free idle decay) so
+   * lowered caps recover automatically instead of staying permanently pinned.
+   */
+  recordProviderConcurrencySuccess(
+    providerId: string,
+    options?: { wasSaturated?: boolean; physicalCap?: number },
+  ): void {
     const key = normalizeProviderKey(providerId);
     if (!key) return;
     if (!this.state.providerConcurrencyCaps?.[key]) return;
+    const now = this.now();
+    const physicalCap =
+      typeof options?.physicalCap === 'number' && Number.isFinite(options.physicalCap)
+        ? Math.max(1, Math.min(16, Math.floor(options.physicalCap)))
+        : 4;
     this.commit((draft) => {
       const rec = draft.providerConcurrencyCaps?.[key];
       if (!rec) return;
@@ -1141,6 +1193,31 @@ export class HubStateStore {
         ? rec.consecutiveSuccesses
         : 0;
       rec.consecutiveSuccesses = prior + 1;
+      const priorSat = typeof rec.saturatedSuccesses === 'number' && Number.isFinite(rec.saturatedSuccesses)
+        ? rec.saturatedSuccesses
+        : 0;
+      const idleDecayed = now - (rec.lastReducedAt || 0) >= 3_600_000;
+      const nextSat = options?.wasSaturated || idleDecayed ? priorSat + 1 : priorSat;
+      rec.saturatedSuccesses = nextSat;
+
+      const state = rec.state ?? 'backed_off';
+      const nextProbeAt = typeof rec.nextProbeAt === 'number' ? rec.nextProbeAt : (rec.lastReducedAt || 0) + 60_000;
+      if (state === 'backed_off' && rec.maxConcurrency < physicalCap) {
+        if ((now >= nextProbeAt && nextSat >= 3) || idleDecayed) {
+          rec.preProbeCap = rec.maxConcurrency;
+          rec.maxConcurrency = Math.min(physicalCap, rec.maxConcurrency + 1);
+          rec.state = 'probing';
+          rec.saturatedSuccesses = 0;
+        }
+      } else if (state === 'probing' && nextSat >= 3) {
+        rec.state = 'steady';
+        delete rec.preProbeCap;
+        rec.probeIntervalMs = 60_000;
+        rec.saturatedSuccesses = 0;
+        if (rec.maxConcurrency >= physicalCap) {
+          delete draft.providerConcurrencyCaps?.[key];
+        }
+      }
     });
   }
 

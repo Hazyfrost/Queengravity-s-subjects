@@ -9,6 +9,8 @@ export interface RenderRoutingCardInput {
     disabledProviders?: string[];
     modeLabel?: string;
     openCircuits?: CapabilityCircuitState[];
+    /** Enabled CLI providers requiring re-login (deterministic, zero timestamps, prompt-cache safe). */
+    authAlerts?: string[];
     maxEntries?: number;
     maxTokens?: number;
     nowMs?: number;

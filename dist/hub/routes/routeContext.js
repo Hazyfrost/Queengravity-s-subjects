@@ -511,7 +511,7 @@ function resolveCompactionConfig(options) {
  * failure while reading a tracker collapses this to `undefined` so the snapshot
  * contract never breaks.
  */
-function buildResilienceSnapshot(state, providerStats, at) {
+function buildResilienceSnapshot(state, providerStats, at, authInputs) {
     try {
         const circuitBreaker = circuitBreaker_1.sharedNodeCircuitBreaker.getSnapshot(at);
         const promptCache = cacheMetrics_1.sharedPromptCacheTracker.getSnapshot();
@@ -524,6 +524,8 @@ function buildResilienceSnapshot(state, providerStats, at) {
             circuitBreaker,
             providerTelemetry: providerStats,
             limiter: rateLimit_1.sharedAdaptiveRateLimiter,
+            ...(authInputs?.providerCheckins ? { providerCheckins: authInputs.providerCheckins } : {}),
+            ...(authInputs?.workbuddySources ? { workbuddySources: authInputs.workbuddySources } : {}),
             now: at,
         });
         return { circuitBreaker, promptCache, alerts, summary };
@@ -785,7 +787,10 @@ function enrichSnapshot(snapshot, options, tracker) {
     catch {
         /* orchestrator summary must not break snapshots */
     }
-    const resilience = buildResilienceSnapshot(enriched.state, telemetrySnapshot?.providerStats, at);
+    const resilience = buildResilienceSnapshot(enriched.state, telemetrySnapshot?.providerStats, at, {
+        providerCheckins: enriched.providerCheckins,
+        workbuddySources: enriched.workbuddySources,
+    });
     return {
         ...enriched,
         compaction,

@@ -138,8 +138,8 @@ function normalizeProviderGroupConfig(raw) {
     const taskScope = raw.taskScope === 'simple_only' || raw.taskScope === 'all_non_critical'
         ? raw.taskScope
         : 'readonly_and_simple';
-    const maxPer = Math.max(1, Math.min(3, Math.floor(Number(raw.maxConcurrencyPerProvider) || 1)));
-    const maxGroup = Math.max(1, Math.min(16, Math.floor(Number(raw.maxGroupConcurrency) || 4)));
+    const maxPer = Math.max(1, Math.min(16, Math.floor(Number(raw.maxConcurrencyPerProvider) || 4)));
+    const maxGroup = Math.max(1, Math.min(64, Math.floor(Number(raw.maxGroupConcurrency) || 8)));
     const backoff = Array.isArray(raw.reconnectBackoffSec) && raw.reconnectBackoffSec.length > 0
         ? raw.reconnectBackoffSec
             .map((n) => Math.max(5, Math.min(3600, Math.floor(Number(n) || 30))))

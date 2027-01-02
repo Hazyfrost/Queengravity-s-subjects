@@ -238,12 +238,24 @@ export declare class HubStateStore {
      */
     getLearnedMaxConcurrency(providerId: string): number | undefined;
     /**
-     * Record a concurrency-induced error for a provider and lower the learned cap by one step.
-     * Never raises an existing cap and never drops below 1. Returns the new cap.
+     * Record a concurrency-induced error for a provider using AIMD memory.
+     * - Requires `currentConcurrency >= 2` (single-flight RPM 429s never shrink AIMD cap).
+     * - Optional `debounceWindowMs` collapses burst 429s into a single reduction.
+     * - When in `probing` state, rolls back cleanly to `preProbeCap` (no double penalty)
+     *   and exponentially backs off the probe interval (60s -> 30m).
      */
-    recordProviderConcurrencyError(providerId: string, currentConcurrency: number, reason?: string): number;
-    /** Record a successful run at the learned concurrency cap (resets the reduction streak counter upward). */
-    recordProviderConcurrencySuccess(providerId: string): void;
+    recordProviderConcurrencyError(providerId: string, currentConcurrency: number, reason?: string, options?: {
+        debounceWindowMs?: number;
+    }): number;
+    /**
+     * Record a successful run and advance AIMD recovery (`backed_off -> probing -> steady`).
+     * Uses acquire-time `wasSaturated` stamping (or 60m error-free idle decay) so
+     * lowered caps recover automatically instead of staying permanently pinned.
+     */
+    recordProviderConcurrencySuccess(providerId: string, options?: {
+        wasSaturated?: boolean;
+        physicalCap?: number;
+    }): void;
     /** Acknowledge unavailable-provider HUD alerts (clears capsule badge + yellow banner, keeps provider detail notice). */
     acknowledgeProviderAlerts(providerIds?: string[]): {
         ok: true;

@@ -12,6 +12,8 @@
 import { discoverAgyModels, type AgyNativeModel } from './drivers/agyNativeDriver';
 export declare const AGY_OFFICIAL_PROVIDER_ID: "agy_official";
 export declare const DEFAULT_CATALOG_TTL_MS: number;
+export declare const DEFAULT_FALLBACK_TTL_MS: number;
+export declare function isDesktopFallbackSnapshot(snap: AgyOfficialCatalogSnapshot | null | undefined): boolean;
 export type AgyOfficialSelectionMode = 'auto_highest' | 'pinned';
 export type AgyDiscoveredModelInput = AgyNativeModel;
 /**

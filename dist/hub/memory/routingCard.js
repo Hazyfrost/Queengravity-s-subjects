@@ -145,8 +145,17 @@ function renderRoutingCard(input) {
         return `- ${e.subagentId}[${e.billingLabel}] code:${e.codingScore.toFixed(2)} ret:${e.retrievalScore.toFixed(2)} 输入<=${fmtTokensK(e.safeInputTokens)} | ${tail}`;
     };
     // Enforce strict token budget <= maxTokens (hard cap 200)
+    // Reserve deterministic, zero-timestamp `!AUTH:` line before truncation (prompt-cache safe).
     const keptEntries = [];
     const lines = [header];
+    const cleanAuthAlerts = Array.from(new Set((input.authAlerts ?? [])
+        .map((item) => String(item ?? '').trim())
+        .filter((item) => item.length > 0 && !disabledSet.has(item.split('(')[0].trim()))))
+        .sort((a, b) => a.localeCompare(b))
+        .slice(0, 3);
+    if (cleanAuthAlerts.length > 0) {
+        lines.push(`!AUTH: ${cleanAuthAlerts.join(', ')} 需重登`);
+    }
     for (const entry of selected) {
         const nextLine = formatLine(entry);
         const trialText = [...lines, nextLine, footer].join('\n');

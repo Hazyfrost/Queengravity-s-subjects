@@ -130,6 +130,7 @@ function isTransientInFlightBudgetError(error) {
     const message = typeof e.message === 'string' ? e.message : '';
     return TRANSIENT_IN_FLIGHT_BUDGET_RE.test(message);
 }
+const PROVIDER_SCOPED_403_RE = /invalid\s+api\s+key|api\s+key\s+(?:invalid|revoked|expired|disabled)|account\s+(?:suspended|disabled|banned|deactivated|closed)|billing|quota|insufficient|credit/i;
 function isProviderScopedFailure(error, kind) {
     const e = (error ?? {});
     const status = typeof e.status === 'number'
@@ -140,7 +141,10 @@ function isProviderScopedFailure(error, kind) {
     const message = typeof e.message === 'string' ? e.message : '';
     if (kind === 'quota_exhausted')
         return true;
-    if (status === 402 || status === 401 || status === 403)
+    if (status === 402 || status === 401)
+        return true;
+    // Generic HTTP 403 (e.g. region-locked or Pro-tier model) must NOT poison the entire provider.
+    if (status === 403 && PROVIDER_SCOPED_403_RE.test(message))
         return true;
     if (QUOTA_EXHAUSTED_MESSAGE_RE.test(message))
         return true;

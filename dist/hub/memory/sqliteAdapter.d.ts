@@ -19,7 +19,7 @@ export interface OpenSqliteResult {
     code?: 'SQLITE_UNAVAILABLE' | 'SQLITE_OPEN_FAILED';
 }
 export declare const ROUTER_MEMORY_DB_FILENAME = "router-memory.sqlite";
-export declare const CURRENT_SCHEMA_VERSION = 1;
+export declare const CURRENT_SCHEMA_VERSION = 2;
 export declare function isNodeSqliteAvailable(): boolean;
 export declare function runMigrations(db: SqliteDbHandle, nowMs?: number): void;
 /**

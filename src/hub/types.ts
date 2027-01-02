@@ -1131,6 +1131,12 @@ export interface ProviderConcurrencyMemoryRecord {
   lastReducedAt: number;
   reason?: string;
   consecutiveSuccesses?: number;
+  state?: 'steady' | 'backed_off' | 'probing';
+  preProbeCap?: number;
+  nextProbeAt?: number;
+  probeIntervalMs?: number;
+  saturatedSuccesses?: number;
+  lastDebounceAt?: number;
 }
 
 export interface HubState {

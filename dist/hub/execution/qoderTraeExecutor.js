@@ -247,7 +247,10 @@ async function runQoderTraeCandidate(ctx) {
         loop.lastError = error;
         loop.fallbackFailuresInTask += 1;
         loop.lastFailedKey = nodeKey;
-        const { cooldownSec, consecutiveFailures } = ctx.recordFailureCooldown(nodeKey, effectiveKind, modelUnavailable ? fallbackRouter_1.MODEL_QUARANTINE_COOLDOWN_SEC : authFailover ? 3600 : undefined, authFailover ? freshProvider.id : undefined);
+        const { cooldownSec, consecutiveFailures } = ctx.recordFailureCooldown(nodeKey, effectiveKind, modelUnavailable ? fallbackRouter_1.MODEL_QUARANTINE_COOLDOWN_SEC : authFailover ? 3600 : undefined, 
+        // Scope AUTH_REQUIRED cooldown to the failing account/nodeKey so other healthy
+        // isolated accounts under the same provider remain routable.
+        undefined);
         ctx.log(task.taskId, `cooldown: ${nodeKey} (${effectiveKind}, ${cooldownSec}s, streak=${consecutiveFailures})`);
         ctx.telemetry?.updateActivity(ctx.activityId, { retryIncrement: 1 });
         if (ctx.candidates[ctx.index + 1] && !signal.aborted)

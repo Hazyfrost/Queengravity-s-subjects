@@ -194,6 +194,7 @@ export async function executeNativeSubagent(
       cwd: req.cwd,
       modelSlug: req.modelSlug ?? 'pro',
       mode: req.mode,
+      noServer: true,
       timeoutMs: req.timeoutMs ?? 300_000,
       env,
       binPath: cfg.agyBinPath || undefined,
